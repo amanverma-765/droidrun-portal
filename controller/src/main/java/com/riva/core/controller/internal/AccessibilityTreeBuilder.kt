@@ -54,9 +54,7 @@ internal object AccessibilityTreeBuilder {
             put("text", node.text?.toString() ?: "")
             put("contentDescription", node.contentDescription?.toString() ?: "")
             put("hint", node.hintText?.toString() ?: "")
-            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
-                put("stateDescription", node.stateDescription?.toString() ?: "")
-            }
+            put("stateDescription", node.stateDescription?.toString() ?: "")
             put("tooltipText", node.tooltipText?.toString() ?: "")
             put("paneTitle", node.paneTitle?.toString() ?: "")
             put("error", node.error?.toString() ?: "")
@@ -144,11 +142,9 @@ internal object AccessibilityTreeBuilder {
                 })
             }
 
-            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
-                node.touchDelegateInfo?.let { touchDelegate ->
-                    put("hasTouchDelegate", true)
-                    put("touchDelegateRegionCount", touchDelegate.regionCount)
-                }
+            node.touchDelegateInfo?.let { touchDelegate ->
+                put("hasTouchDelegate", true)
+                put("touchDelegateRegionCount", touchDelegate.regionCount)
             }
 
             val extras = node.extras
