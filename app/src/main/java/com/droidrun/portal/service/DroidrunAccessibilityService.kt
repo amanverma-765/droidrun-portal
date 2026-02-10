@@ -5,7 +5,6 @@ import android.accessibilityservice.AccessibilityServiceInfo
 import android.annotation.SuppressLint
 import android.graphics.Rect
 import android.util.Log
-import android.view.Display
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
@@ -16,25 +15,29 @@ import com.droidrun.portal.R
 import com.droidrun.portal.model.ElementNode
 import com.droidrun.portal.model.PhoneState
 import com.droidrun.portal.api.ApiHandler
-import com.droidrun.portal.core.StateRepository
+import com.droidrun.portal.state.StateRepository
 import com.droidrun.portal.config.ConfigManager
 import com.droidrun.portal.input.DroidrunKeyboardIME
 import com.droidrun.portal.ui.overlay.OverlayManager
+import com.droidrun.portal.api.ActionDispatcher
+import com.droidrun.portal.server.SocketServer
+import com.droidrun.portal.autoaccept.AutoAcceptGate
+import com.droidrun.portal.autoaccept.MediaProjectionAutoAccept
+import com.droidrun.portal.autoaccept.PackageInstallerAutoAccept
 import android.os.Handler
 import android.os.Looper
 import java.util.concurrent.atomic.AtomicBoolean
-import android.graphics.Bitmap
-import android.util.Base64
-import java.io.ByteArrayOutputStream
 import java.util.concurrent.CompletableFuture
 import com.droidrun.portal.events.EventHub
-import com.droidrun.portal.events.PortalWebSocketServer
+import com.droidrun.portal.server.PortalWebSocketServer
+import com.droidrun.portal.server.ReverseConnectionService
 
 @SuppressLint("AccessibilityPolicy")
 class DroidrunAccessibilityService : AccessibilityService(), ConfigManager.ConfigChangeListener {
 
     companion object {
         const val TAG = "DroidrunAccessibility"
+        @Volatile
         private var instance: DroidrunAccessibilityService? = null
         private const val MIN_ELEMENT_SIZE = 5
         private const val TOAST_DEBOUNCE_MS = 60_000L
@@ -83,10 +86,12 @@ class DroidrunAccessibilityService : AccessibilityService(), ConfigManager.Confi
     private var currentPackageName: String = ""
     private var currentActivityName: String = ""
     private val visibleElements = mutableListOf<ElementNode>()
+    private lateinit var screenshotHelper: ScreenshotHelper
 
     override fun onCreate() {
         super.onCreate()
         overlayManager = OverlayManager(this)
+        screenshotHelper = ScreenshotHelper(this, overlayManager, mainHandler)
         val windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
         // TODO increase SDK version to 30
         val windowMetrics = windowManager.currentWindowMetrics
@@ -438,7 +443,7 @@ class DroidrunAccessibilityService : AccessibilityService(), ConfigManager.Confi
 
     fun isAutoOffsetEnabled(): Boolean = configManager.autoOffsetEnabled
 
-    fun getVisibleElements(): MutableList<ElementNode> {
+    fun getVisibleElements(): List<ElementNode> {
         return getVisibleElementsInternal()
     }
 
@@ -497,18 +502,13 @@ class DroidrunAccessibilityService : AccessibilityService(), ConfigManager.Confi
                     else -> className.substringAfterLast('.')
                 }
 
-                val elementType = if (node.isClickable) {
-                    "Clickable"
-                } else if (node.isCheckable) {
-                    "Checkable"
-                } else if (node.isEditable) {
-                    "Input"
-                } else if (text.isNotEmpty()) {
-                    "Text"
-                } else if (node.isScrollable) {
-                    "Container"
-                } else {
-                    "View"
+                val elementType = when {
+                    node.isClickable -> "Clickable"
+                    node.isCheckable -> "Checkable"
+                    node.isEditable -> "Input"
+                    text.isNotEmpty() -> "Text"
+                    node.isScrollable -> "Container"
+                    else -> "View"
                 }
 
                 val id = ElementNode.createId(rect, className.substringAfterLast('.'), displayText)
@@ -939,145 +939,16 @@ class DroidrunAccessibilityService : AccessibilityService(), ConfigManager.Confi
     }
 
     // Screenshot functionality
-    fun takeScreenshotBase64(hideOverlay: Boolean = true): CompletableFuture<String> {
-        val future = CompletableFuture<String>()
-
-        // Temporarily hide overlay if requested
-        val wasOverlayDrawingEnabled = if (hideOverlay) {
-            val enabled = overlayManager.isDrawingEnabled()
-            overlayManager.setDrawingEnabled(false)
-            enabled
-        } else {
-            true
-        }
-
-        try {
-            if (hideOverlay) {
-                // Small delay to ensure overlay is hidden before screenshot
-                mainHandler.postDelayed({
-                    performScreenshotCapture(future, wasOverlayDrawingEnabled, hideOverlay)
-                }, 100)
-            } else {
-                performScreenshotCapture(future, wasOverlayDrawingEnabled, hideOverlay)
-            }
-        } catch (e: Exception) {
-            Log.e(TAG, "Error taking screenshot", e)
-            future.complete("error: Failed to take screenshot: ${e.message}")
-
-            // Restore overlay drawing state in case of exception
-            if (hideOverlay) {
-                overlayManager.setDrawingEnabled(wasOverlayDrawingEnabled)
-            }
-        }
-
-        return future
-    }
-
-    private fun performScreenshotCapture(
-        future: CompletableFuture<String>,
-        wasOverlayDrawingEnabled: Boolean,
-        hideOverlay: Boolean,
-    ) {
-        try {
-            takeScreenshot(
-                Display.DEFAULT_DISPLAY,
-                mainHandler.looper.thread.contextClassLoader?.let {
-                    java.util.concurrent.Executors.newSingleThreadExecutor()
-                } ?: java.util.concurrent.Executors.newSingleThreadExecutor(),
-                object : TakeScreenshotCallback {
-                    override fun onSuccess(screenshotResult: ScreenshotResult) {
-                        try {
-                            val bitmap = Bitmap.wrapHardwareBuffer(
-                                screenshotResult.hardwareBuffer,
-                                screenshotResult.colorSpace
-                            )
-
-                            if (bitmap == null) {
-                                Log.e(TAG, "Failed to create bitmap from hardware buffer")
-                                screenshotResult.hardwareBuffer.close()
-                                future.complete("error: Failed to create bitmap from screenshot data")
-                                return
-                            }
-
-                            val byteArrayOutputStream = ByteArrayOutputStream()
-                            val compressionSuccess = bitmap.compress(
-                                Bitmap.CompressFormat.PNG,
-                                100,
-                                byteArrayOutputStream,
-                            )
-
-                            if (!compressionSuccess) {
-                                Log.e(TAG, "Failed to compress bitmap to PNG")
-                                bitmap.recycle()
-                                screenshotResult.hardwareBuffer.close()
-                                byteArrayOutputStream.close()
-                                future.complete("error: Failed to compress screenshot to PNG format")
-                                return
-                            }
-
-                            val byteArray = byteArrayOutputStream.toByteArray()
-                            val base64String = Base64.encodeToString(byteArray, Base64.NO_WRAP)
-
-                            bitmap.recycle()
-                            screenshotResult.hardwareBuffer.close()
-                            byteArrayOutputStream.close()
-
-                            future.complete(base64String)
-                            Log.d(
-                                TAG,
-                                "Screenshot captured successfully, size: ${byteArray.size} bytes",
-                            )
-                        } catch (e: Exception) {
-                            Log.e(TAG, "Error processing screenshot", e)
-                            try {
-                                screenshotResult.hardwareBuffer.close()
-                            } catch (closeException: Exception) {
-                                Log.e(TAG, "Error closing hardware buffer", closeException)
-                            }
-                            future.complete("error: Failed to process screenshot: ${e.message}")
-                        } finally {
-                            // Restore overlay drawing state
-                            if (hideOverlay) {
-                                overlayManager.setDrawingEnabled(wasOverlayDrawingEnabled)
-                            }
-                        }
-                    }
-
-                    override fun onFailure(errorCode: Int) {
-                        val errorMessage = when (errorCode) {
-                            ERROR_TAKE_SCREENSHOT_INTERNAL_ERROR -> "Internal error occurred"
-                            ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT -> "Screenshot interval too short"
-                            ERROR_TAKE_SCREENSHOT_INVALID_DISPLAY -> "Invalid display"
-                            ERROR_TAKE_SCREENSHOT_NO_ACCESSIBILITY_ACCESS -> "No accessibility access"
-                            ERROR_TAKE_SCREENSHOT_SECURE_WINDOW -> "Secure window cannot be captured"
-                            else -> "Unknown error (code: $errorCode)"
-                        }
-                        Log.e(TAG, "Screenshot failed: $errorMessage")
-                        future.complete("error: Screenshot failed: $errorMessage")
-
-                        // Restore overlay drawing state
-                        if (hideOverlay) {
-                            overlayManager.setDrawingEnabled(wasOverlayDrawingEnabled)
-                        }
-                    }
-                }
-            )
-        } catch (e: Exception) {
-            Log.e(TAG, "Error taking screenshot", e)
-            future.complete("error: Failed to take screenshot: ${e.message}")
-
-            // Restore overlay drawing state in case of exception
-            if (hideOverlay) {
-                overlayManager.setDrawingEnabled(wasOverlayDrawingEnabled)
-            }
-        }
-    }
+    fun takeScreenshotBase64(hideOverlay: Boolean = true): CompletableFuture<String> =
+        screenshotHelper.takeScreenshotBase64(hideOverlay)
 
     override fun onInterrupt() {
         Log.d(TAG, "Accessibility service interrupted")
         stopPeriodicUpdates()
         stopSocketServer()
         stopWebSocketServer()
+        configManager.removeListener(this)
+        instance = null
     }
 
     override fun onDestroy() {
@@ -1088,6 +959,7 @@ class DroidrunAccessibilityService : AccessibilityService(), ConfigManager.Confi
 
         clearElementList()
         configManager.removeListener(this)
+        screenshotHelper.shutdown()
         instance = null
         Log.d(TAG, "Accessibility service destroyed")
     }
