@@ -1,4 +1,4 @@
-package com.droidrun.portal.service
+package com.droidrun.portal.server
 
 import android.content.ContentProvider
 import android.content.ContentValues
@@ -11,7 +11,8 @@ import androidx.core.net.toUri
 import com.droidrun.portal.api.ApiHandler
 import com.droidrun.portal.api.ApiResponse
 import com.droidrun.portal.config.ConfigManager
-import com.droidrun.portal.core.StateRepository
+import com.droidrun.portal.service.DroidrunAccessibilityService
+import com.droidrun.portal.state.StateRepository
 import com.droidrun.portal.input.DroidrunKeyboardIME
 
 import android.util.Base64
@@ -249,7 +250,7 @@ class DroidrunContentProvider : ContentProvider() {
 
                         val serviceIntent = android.content.Intent(
                             context,
-                            com.droidrun.portal.service.ReverseConnectionService::class.java
+                            ReverseConnectionService::class.java
                         )
                         if (enabled) {
                             context!!.startForegroundService(serviceIntent)

@@ -1,4 +1,4 @@
-package com.droidrun.portal.service
+package com.droidrun.portal.streaming
 
 import android.app.Notification
 import android.app.NotificationChannel
@@ -12,7 +12,9 @@ import android.os.IBinder
 import android.os.Looper
 import android.util.Log
 import androidx.core.app.NotificationCompat
+import com.droidrun.portal.server.ReverseConnectionService
 import com.droidrun.portal.streaming.WebRtcManager
+import com.droidrun.portal.util.NotificationHelper
 
 class ScreenCaptureService : Service() {
 
@@ -118,8 +120,7 @@ class ScreenCaptureService : Service() {
                             Log.e(TAG, "Failed to send stream error", jsonEx)
                         }
                         webRtcManager.setStreamRequestId(null)
-                        @Suppress("DEPRECATION")
-                        stopForeground(true)
+                        stopForeground(STOP_FOREGROUND_REMOVE)
                         stopSelf()
                         return START_NOT_STICKY
                     }
@@ -176,20 +177,13 @@ class ScreenCaptureService : Service() {
         if (stopFinalized) return
         stopFinalized = true
         mainHandler.removeCallbacks(stopTimeoutRunnable)
-        @Suppress("DEPRECATION")
-        stopForeground(true)
+        stopForeground(STOP_FOREGROUND_REMOVE)
         ReverseConnectionService.getInstance()?.resumeForegroundAfterStreaming()
         stopSelf()
     }
 
     private fun createNotificationChannel() {
-        val serviceChannel = NotificationChannel(
-            CHANNEL_ID,
-            "Screen Streaming",
-            NotificationManager.IMPORTANCE_LOW
-        )
-        val manager = getSystemService(NotificationManager::class.java)
-        manager.createNotificationChannel(serviceChannel)
+        NotificationHelper.ensureChannel(this, CHANNEL_ID, "Screen Streaming", NotificationManager.IMPORTANCE_LOW)
     }
 
     private fun createNotification(): Notification {

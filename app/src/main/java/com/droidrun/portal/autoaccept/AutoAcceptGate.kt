@@ -1,4 +1,4 @@
-package com.droidrun.portal.service
+package com.droidrun.portal.autoaccept
 
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong

@@ -1,4 +1,4 @@
-package com.droidrun.portal.events
+package com.droidrun.portal.server
 
 import android.util.Log
 import com.droidrun.portal.events.model.EventType
@@ -8,9 +8,11 @@ import org.java_websocket.handshake.ClientHandshake
 import org.java_websocket.server.WebSocketServer
 import java.net.InetSocketAddress
 import java.nio.ByteBuffer
-import com.droidrun.portal.service.ActionDispatcher
+import com.droidrun.portal.api.ActionDispatcher
 import com.droidrun.portal.config.ConfigManager
+import com.droidrun.portal.events.EventHub
 import org.json.JSONObject
+import java.security.MessageDigest
 import java.util.concurrent.Executors
 
 class PortalWebSocketServer(
@@ -57,8 +59,8 @@ class PortalWebSocketServer(
             }
         }
 
-        // Validate Token
-        if (token != configManager.authToken) {
+        // Validate Token (constant-time comparison)
+        if (!constantTimeEquals(token, configManager.authToken)) {
             Log.w(TAG, "Rejecting connection: Invalid or missing token")
             throw org.java_websocket.exceptions.InvalidDataException(
                 HTTP_UNAUTHORIZED_CODE,
@@ -90,8 +92,7 @@ class PortalWebSocketServer(
                 // Command Request
                 val params = json.optJSONObject("params") ?: JSONObject()
 
-                val normalizedMethod =
-                    method.removePrefix("/action/").removePrefix("action.").removePrefix("/")
+                val normalizedMethod = ActionDispatcher.normalizeMethod(method)
 
                 // Don't block ws
                 if (normalizedMethod == "install") {
@@ -158,7 +159,14 @@ class PortalWebSocketServer(
                 handleCommand(conn, commandEvent)
             }
         } catch (e: Exception) {
-            Log.e(TAG, "Error processing message: ${e.message}")
+            Log.e(TAG, "Error processing message: ${e.message}", e)
+            try {
+                conn?.send(
+                    com.droidrun.portal.api.ApiResponse.Error(
+                        e.message ?: "Internal error"
+                    ).toJson()
+                )
+            } catch (_: Exception) { }
         }
     }
 
@@ -191,6 +199,11 @@ class PortalWebSocketServer(
                 Log.d(TAG, "Received unhandled event: ${event.type}")
             }
         }
+    }
+
+    private fun constantTimeEquals(a: String?, b: String?): Boolean {
+        if (a == null || b == null) return false
+        return MessageDigest.isEqual(a.toByteArray(Charsets.UTF_8), b.toByteArray(Charsets.UTF_8))
     }
 
     // Helper to safely stop

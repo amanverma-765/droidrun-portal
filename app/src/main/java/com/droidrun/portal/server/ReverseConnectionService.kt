@@ -1,4 +1,4 @@
-package com.droidrun.portal.service
+package com.droidrun.portal.server
 
 import android.app.Notification
 import android.app.NotificationChannel
@@ -20,11 +20,15 @@ import android.util.Log
 import android.widget.Toast
 import androidx.core.app.NotificationCompat
 import com.droidrun.portal.R
+import com.droidrun.portal.api.ActionDispatcher
 import com.droidrun.portal.api.ApiResponse
 import com.droidrun.portal.config.ConfigManager
+import com.droidrun.portal.service.DroidrunAccessibilityService
 import com.droidrun.portal.state.ConnectionState
 import com.droidrun.portal.state.ConnectionStateManager
+import com.droidrun.portal.streaming.ScreenCaptureService
 import com.droidrun.portal.streaming.WebRtcManager
+import com.droidrun.portal.util.NotificationHelper
 import org.java_websocket.client.WebSocketClient
 import org.java_websocket.handshake.ServerHandshake
 import org.json.JSONObject
@@ -47,6 +51,14 @@ class ReverseConnectionService : Service() {
         private var instance: ReverseConnectionService? = null
 
         fun getInstance(): ReverseConnectionService? = instance
+
+        fun restart(context: Context) {
+            val serviceIntent = Intent(context, ReverseConnectionService::class.java)
+            context.stopService(serviceIntent)
+            Handler(Looper.getMainLooper()).postDelayed({
+                context.startForegroundService(serviceIntent)
+            }, 150)
+        }
     }
 
     private val binder = LocalBinder()
@@ -108,8 +120,7 @@ class ReverseConnectionService : Service() {
         } catch (_: Exception) {
         }
         if (isForeground) {
-            @Suppress("DEPRECATION")
-            stopForeground(true)
+            stopForeground(STOP_FOREGROUND_REMOVE)
             isForeground = false
         }
         Log.i(TAG, "Service Destroyed")
@@ -326,8 +337,7 @@ class ReverseConnectionService : Service() {
         foregroundSuppressed = true
         if (!isForeground) return
         try {
-            @Suppress("DEPRECATION")
-            stopForeground(true)
+            stopForeground(STOP_FOREGROUND_REMOVE)
             isForeground = false
         } catch (e: Exception) {
             Log.e(TAG, "Failed to stop foreground service", e)
@@ -340,13 +350,7 @@ class ReverseConnectionService : Service() {
     }
 
     private fun createNotificationChannel() {
-        val manager = getSystemService(NotificationManager::class.java) ?: return
-        val channel = NotificationChannel(
-            CHANNEL_ID,
-            "Reverse Connection",
-            NotificationManager.IMPORTANCE_LOW
-        )
-        manager.createNotificationChannel(channel)
+        NotificationHelper.ensureChannel(this, CHANNEL_ID, "Reverse Connection", NotificationManager.IMPORTANCE_LOW)
     }
 
     private fun createNotification(): Notification {
@@ -453,8 +457,7 @@ class ReverseConnectionService : Service() {
                 params.toString().let { if (it.length > 100) it.take(100) + "..." else it }
             Log.d(TAG, "Dispatching $method (id=$id, params=$paramsLog)")
 
-            val normalizedMethod =
-                method.removePrefix("/action/").removePrefix("action.").removePrefix("/")
+            val normalizedMethod = ActionDispatcher.normalizeMethod(method)
 
             // Don't block ws
             if (normalizedMethod == "install") {

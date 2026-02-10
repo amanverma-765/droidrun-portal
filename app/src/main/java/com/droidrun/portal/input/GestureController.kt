@@ -1,8 +1,9 @@
-package com.droidrun.portal.service
+package com.droidrun.portal.input
 
 import android.accessibilityservice.GestureDescription
 import android.graphics.Path
 import android.util.Log
+import com.droidrun.portal.service.DroidrunAccessibilityService
 
 /**
  * Controller for executing gestures and global actions via AccessibilityService.

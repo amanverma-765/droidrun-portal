@@ -1,4 +1,4 @@
-package com.droidrun.portal.service
+package com.droidrun.portal.events
 
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
@@ -49,7 +49,7 @@ class DroidrunNotificationListener : NotificationListenerService() {
 
             // 4. Send to the Hub
             EventHub.emit(event)
-            
+
             Log.v(TAG, "Emitted notification from $packageName")
 
         } catch (e: Exception) {
@@ -59,7 +59,7 @@ class DroidrunNotificationListener : NotificationListenerService() {
 
     override fun onNotificationRemoved(sbn: StatusBarNotification?) {
          if (sbn == null) return
-         
+
          try {
             val payload = JSONObject().apply {
                 put("package", sbn.packageName)
@@ -67,15 +67,15 @@ class DroidrunNotificationListener : NotificationListenerService() {
                 put("key", sbn.key)
                 put("removed", true)
             }
-            
+
             // For now, we can reuse NOTIFICATION type or create a new one.
-            // Let's send it as NOTIFICATION but with 'removed' flag for simplicity 
+            // Let's send it as NOTIFICATION but with 'removed' flag for simplicity
             // unless we want a specific event type.
             val event = PortalEvent(
                 type = EventType.NOTIFICATION,
                 payload = payload
             )
-            
+
             EventHub.emit(event)
          } catch (e: Exception) {
              Log.e(TAG, "Error processing notification removal", e)

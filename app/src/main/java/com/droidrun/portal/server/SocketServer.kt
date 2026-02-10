@@ -1,8 +1,9 @@
-package com.droidrun.portal.service
+package com.droidrun.portal.server
 
 import android.content.ContentValues
 import android.net.Uri
 import android.util.Log
+import com.droidrun.portal.api.ActionDispatcher
 import com.droidrun.portal.api.ApiHandler
 import com.droidrun.portal.api.ApiResponse
 import org.json.JSONObject
@@ -13,6 +14,7 @@ import java.io.OutputStream
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.SocketException
+import java.security.MessageDigest
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
@@ -129,7 +131,7 @@ class SocketServer(
                 // Consume headers
                 var line = reader.readLine()
                 var contentLength = 0
-                
+
                 while (!line.isNullOrEmpty()) {
                     if (line.startsWith(AUTHORIZATION_HEADER_PREFIX, ignoreCase = true)) {
                         authToken = line.substring(14).trim().removePrefix(BEARER_PREFIX).trim()
@@ -141,7 +143,7 @@ class SocketServer(
 
                 // Validate Auth Token (Skip for ping, but safer to require for all because of ping attacks)
                 // For now, /ping without auth for easier connectivity checks
-                if (path != "/ping" && authToken != configManager.authToken) {
+                if (path != "/ping" && !constantTimeEquals(authToken, configManager.authToken)) {
                     sendErrorResponse(outputStream, HTTP_STATUS_UNAUTHORIZED, UNAUTHORIZED)
                     return
                 }
@@ -171,7 +173,7 @@ class SocketServer(
             // Legacy GETs like /state need to be mapped.
 
             // TODO test it because Dispatcher is designed for RPC (method + params).
-            // Legacy GETs don't fit perfectly. 
+            // Legacy GETs don't fit perfectly.
             // I need Binary only for handling for /screenshot.
             val response = when {
                 path.startsWith("/screenshot") -> {
@@ -220,11 +222,11 @@ class SocketServer(
             val postData = StringBuilder()
             val charBuffer = CharArray(POST_BODY_BUFFER_SIZE)
             var totalRead = 0
-            
+
             while (totalRead < contentLength) {
                 val toRead = minOf(charBuffer.size, contentLength - totalRead)
                 val read = reader.read(charBuffer, 0, toRead)
-                if (read == -1) break 
+                if (read == -1) break
                 postData.append(charBuffer, 0, read)
                 totalRead += read
             }
@@ -337,8 +339,13 @@ class SocketServer(
         }
     }
 
+    private fun constantTimeEquals(a: String?, b: String?): Boolean {
+        if (a == null || b == null) return false
+        return MessageDigest.isEqual(a.toByteArray(Charsets.UTF_8), b.toByteArray(Charsets.UTF_8))
+    }
+
     private fun sendErrorResponse(outputStream: OutputStream, code: Int, message: String) {
-        // Implementation similar to previous, but maybe using ApiResponse if possible, 
+        // Implementation similar to previous, but maybe using ApiResponse if possible,
         // though this is for protocol-level errors (400, 500)
         try {
             val errorResponse = ApiResponse.Error(message).toJson()

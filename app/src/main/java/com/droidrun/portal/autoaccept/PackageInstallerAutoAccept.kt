@@ -1,4 +1,4 @@
-package com.droidrun.portal.service
+package com.droidrun.portal.autoaccept
 
 import android.util.Log
 import android.view.accessibility.AccessibilityEvent
