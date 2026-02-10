@@ -1,4 +1,4 @@
-package com.droidrun.portal.service
+package com.droidrun.portal.api
 
 import com.droidrun.portal.api.ApiHandler
 import com.droidrun.portal.api.ApiResponse
@@ -14,6 +14,8 @@ class ActionDispatcher(private val apiHandler: ApiHandler) {
 
     companion object {
         private const val DEFAULT_SWIPE_DURATION_MS = 300
+
+        fun normalizeMethod(m: String): String = m.removePrefix("/action/").removePrefix("action.").removePrefix("/")
     }
 
     enum class Origin {
@@ -36,10 +38,7 @@ class ActionDispatcher(private val apiHandler: ApiHandler) {
         requestId: Any? = null,
     ): ApiResponse {
         // Normalize action name (handle both "action.tap" and "/action/tap" styles)
-        return when (
-            val method =
-                action.removePrefix("/action/").removePrefix("action.").removePrefix("/")
-        ) {
+        return when (val method = normalizeMethod(action)) {
             "tap" -> {
                 val x = params.optInt("x", 0)
                 val y = params.optInt("y", 0)

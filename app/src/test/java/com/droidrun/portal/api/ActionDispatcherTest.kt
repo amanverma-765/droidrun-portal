@@ -1,7 +1,5 @@
-package com.droidrun.portal.service
+package com.droidrun.portal.api
 
-import com.droidrun.portal.api.ApiHandler
-import com.droidrun.portal.api.ApiResponse
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.verify
