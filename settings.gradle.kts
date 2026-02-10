@@ -21,4 +21,4 @@ dependencyResolutionManagement {
 
 rootProject.name = "Droidrun"
 include(":app")
-include(":app:controller")
+include(":controller")

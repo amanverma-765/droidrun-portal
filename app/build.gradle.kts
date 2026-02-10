@@ -42,7 +42,7 @@ android {
 
 dependencies {
 
-    implementation(project(":app:controller"))
+    implementation(project(":controller"))
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.appcompat)
     implementation(libs.material)
