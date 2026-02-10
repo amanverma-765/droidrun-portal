@@ -1,4 +1,4 @@
-package com.droidrun.portal.core
+package com.droidrun.portal.accessibility
 
 import android.graphics.Rect
 import android.view.accessibility.AccessibilityNodeInfo
@@ -42,12 +42,14 @@ object AccessibilityTreeBuilder {
         // Process children FIRST (before deciding on this node)
         val childrenArray = JSONArray()
         for (i in 0 until node.childCount) {
-            val child = node.getChild(i)
-            if (child != null) {
+            val child = node.getChild(i) ?: continue
+            try {
                 val childJson = buildFullAccessibilityTreeJson(child, screenBounds)
                 if (childJson != null) {
                     childrenArray.put(childJson)
                 }
+            } catch (e: Exception) {
+                try { child.recycle() } catch (_: Exception) {}
             }
         }
 

@@ -1,6 +1,7 @@
-package com.droidrun.portal.core
+package com.droidrun.portal.state
 
 import android.graphics.Rect
+import com.droidrun.portal.accessibility.AccessibilityTreeBuilder
 import com.droidrun.portal.service.DroidrunAccessibilityService
 import com.droidrun.portal.model.ElementNode
 import com.droidrun.portal.model.PhoneState

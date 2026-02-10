@@ -1,4 +1,4 @@
-package com.droidrun.portal.core
+package com.droidrun.portal.util
 
 import com.droidrun.portal.model.ElementNode
 import com.droidrun.portal.model.PhoneState
