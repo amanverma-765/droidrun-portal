@@ -1,6 +1,5 @@
 package com.droidrun.portal.server
 
-import android.content.ContentValues
 import android.net.Uri
 import android.util.Log
 import com.droidrun.portal.api.ActionDispatcher
@@ -27,7 +26,7 @@ class SocketServer(
     companion object {
         private const val TAG = "DroidrunSocketServer"
         private const val DEFAULT_PORT = 8080
-        private const val THREAD_POOL_SIZE = 5
+        private const val THREAD_POOL_SIZE = 8
         private const val HTTP_STATUS_OK = 200
         private const val HTTP_REASON_OK = "OK"
         private const val HTTP_STATUS_BAD_REQUEST = 400
@@ -231,12 +230,15 @@ class SocketServer(
                 totalRead += read
             }
 
-            // Convert ContentValues to JSONObject for Dispatcher
-            val values = parsePostData(postData.toString())
-            val params = JSONObject()
-            values.keySet().forEach { key ->
-                val value = values.get(key)
-                params.put(key, value)
+            val params = try {
+                val body = postData.toString().trim()
+                if (body.startsWith("{")) {
+                    JSONObject(body)
+                } else {
+                    parseUrlEncodedToJson(body)
+                }
+            } catch (e: Exception) {
+                JSONObject()
             }
 
             val response = actionDispatcher.dispatch(path, params, ActionDispatcher.Origin.HTTP)
@@ -275,45 +277,32 @@ class SocketServer(
         }
     }
 
-    private fun parsePostData(data: String): ContentValues {
-        val values = ContentValues()
-        if (data.isBlank()) return values
+    private fun parseUrlEncodedToJson(data: String): JSONObject {
+        val json = JSONObject()
+        if (data.isBlank()) return json
 
         try {
-            if (data.trim().startsWith("{")) {
-                val json = JSONObject(data)
-                json.keys().forEach { key ->
-                    val value = json.get(key)
-                    when (value) {
-                        is String -> values.put(key, value)
-                        is Int -> values.put(key, value)
-                        is Boolean -> values.put(key, value)
-                        else -> values.put(key, value.toString())
-                    }
-                }
-            } else {
-                data.split("&").forEach { pair ->
-                    val parts = pair.split("=", limit = 2)
-                    if (parts.size == 2) {
-                        val key = Uri.decode(parts[0])
-                        val value = Uri.decode(parts[1])
-                        val intValue = value.toIntOrNull()
-                        if (intValue != null) {
-                            values.put(key, intValue)
-                        } else {
-                            when (value.lowercase()) {
-                                "true" -> values.put(key, true)
-                                "false" -> values.put(key, false)
-                                else -> values.put(key, value)
-                            }
+            data.split("&").forEach { pair ->
+                val parts = pair.split("=", limit = 2)
+                if (parts.size == 2) {
+                    val key = Uri.decode(parts[0])
+                    val value = Uri.decode(parts[1])
+                    val intValue = value.toIntOrNull()
+                    if (intValue != null) {
+                        json.put(key, intValue)
+                    } else {
+                        when (value.lowercase()) {
+                            "true" -> json.put(key, true)
+                            "false" -> json.put(key, false)
+                            else -> json.put(key, value)
                         }
                     }
                 }
             }
         } catch (e: Exception) {
-            Log.e(TAG, "Error parsing POST data", e)
+            Log.e(TAG, "Error parsing URL-encoded data", e)
         }
-        return values
+        return json
     }
 
     private fun parseFilterParam(path: String): Boolean {

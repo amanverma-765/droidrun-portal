@@ -68,7 +68,7 @@ class ReverseConnectionService : Service() {
     private var webSocketClient: WebSocketClient? = null
     private var isServiceRunning = AtomicBoolean(false)
     private val handler = Handler(Looper.getMainLooper())
-    private val installExecutor = Executors.newSingleThreadExecutor()
+    private val commandExecutor = Executors.newFixedThreadPool(4)
     private var lastReverseToastAtMs = 0L
     private var isForeground = false
 
@@ -116,7 +116,7 @@ class ReverseConnectionService : Service() {
         handler.removeCallbacksAndMessages(null)
         disconnect()
         try {
-            installExecutor.shutdownNow()
+            commandExecutor.shutdownNow()
         } catch (_: Exception) {
         }
         if (isForeground) {
@@ -457,45 +457,31 @@ class ReverseConnectionService : Service() {
                 params.toString().let { if (it.length > 100) it.take(100) + "..." else it }
             Log.d(TAG, "Dispatching $method (id=$id, params=$paramsLog)")
 
-            val normalizedMethod = ActionDispatcher.normalizeMethod(method)
+            // Offload all command dispatch to thread pool
+            val requestId = id
+            commandExecutor.submit {
+                try {
+                    val result = actionDispatcher.dispatch(
+                        method,
+                        params,
+                        origin = ActionDispatcher.Origin.WEBSOCKET_REVERSE,
+                        requestId = requestId,
+                    )
+                    Log.d(TAG, "Command executed. Result type: ${result.javaClass.simpleName}")
 
-            // Don't block ws
-            if (normalizedMethod == "install") {
-                val requestId = id
-                installExecutor.submit {
+                    val resp = result.toJson(requestId)
+                    webSocketClient?.send(resp)
+                    Log.d(TAG, "Sent response (truncated): ${resp.take(200)}")
+                } catch (e: Exception) {
+                    Log.e(TAG, "Command dispatch failed", e)
                     try {
-                        val result = actionDispatcher.dispatch(
-                            method,
-                            params,
-                            origin = ActionDispatcher.Origin.WEBSOCKET_REVERSE,
-                            requestId = requestId,
+                        webSocketClient?.send(
+                            ApiResponse.Error(e.message ?: "Command failed").toJson(requestId),
                         )
-                        webSocketClient?.send(result.toJson(requestId))
-                    } catch (e: Exception) {
-                        Log.e(TAG, "Install task failed", e)
-                        try {
-                            webSocketClient?.send(
-                                ApiResponse.Error(e.message ?: "Install failed").toJson(requestId),
-                            )
-                        } catch (_: Exception) {
-                        }
+                    } catch (_: Exception) {
                     }
                 }
-                return
             }
-
-            // Execute
-            val result = actionDispatcher.dispatch(
-                method,
-                params,
-                origin = ActionDispatcher.Origin.WEBSOCKET_REVERSE,
-                requestId = id,
-            )
-            Log.d(TAG, "Command executed. Result type: ${result.javaClass.simpleName}")
-
-            val resp = result.toJson(id)
-            webSocketClient?.send(resp)
-            Log.d(TAG, "Sent response: $resp")
         } catch (e: Exception) {
             Log.e(TAG, "Error processing message", e)
             if (id != null) {

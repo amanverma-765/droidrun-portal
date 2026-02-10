@@ -3,18 +3,20 @@ package com.droidrun.portal.api
 import android.accessibilityservice.AccessibilityService
 import android.content.Context
 import android.content.Intent
+import android.graphics.Rect
 import android.net.Uri
 import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
 import android.view.accessibility.AccessibilityNodeInfo
-import com.droidrun.portal.state.StateRepository
-import com.droidrun.portal.model.ElementNode
 import com.droidrun.portal.service.DroidrunAccessibilityService
 import java.util.Locale
 
+/**
+ * UI automation for force-stopping apps via Settings.
+ * Scans the accessibility tree directly (needs raw AccessibilityNodeInfo for ACTION_CLICK).
+ */
 class ForceStopAutomation(
-    private val stateRepo: StateRepository,
     private val context: Context,
 ) {
     companion object {
@@ -27,12 +29,18 @@ class ForceStopAutomation(
         val reason: String?,
     )
 
+    /** Lightweight node wrapper that holds the raw nodeInfo for click actions. */
+    private data class FsNode(
+        val nodeInfo: AccessibilityNodeInfo,
+        val rect: Rect,
+        val text: String,
+        val className: String,
+        val parent: FsNode? = null,
+        val children: MutableList<FsNode> = mutableListOf(),
+    )
+
     private enum class ForceStopButtonState {
-        CLICKED,
-        DISABLED,
-        NOT_FOUND,
-        NOT_READY,
-        CLICK_FAILED,
+        CLICKED, DISABLED, NOT_FOUND, NOT_READY, CLICK_FAILED,
     }
 
     internal fun tryForceStopViaSettings(packageName: String, appLabel: String?): ForceStopUiResult {
@@ -45,42 +53,26 @@ class ForceStopAutomation(
         try {
             context.startActivity(intent)
         } catch (e: Exception) {
-            Log.w(TAG, "Failed to open app settings for $packageName: ${e.message}")
-            return ForceStopUiResult(
-                attempted = true,
-                success = false,
-                reason = "open_settings_failed",
-            )
+            return ForceStopUiResult(true, false, "open_settings_failed")
         }
 
-        val screenReady = waitForUiAction(
-            timeoutMs = 3000L,
-            intervalMs = 250L,
-        ) {
-            val elements = flattenElements(stateRepo.getVisibleElements())
+        val screenReady = waitForUiAction(3000L, 250L) {
+            val elements = scanCurrentTree()
             isForceStopConfirmDialogVisible(elements) ||
                 isAppInfoScreenVisible(elements, appLabel, packageName)
         }
         if (!screenReady) {
-            Log.d(TAG, "App info screen not ready for $packageName")
             logUiSnapshot("force_stop_screen_not_ready")
             service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME)
-            return ForceStopUiResult(attempted = true, success = false, reason = "screen_not_ready")
+            return ForceStopUiResult(true, false, "screen_not_ready")
         }
 
-        val dialogAlreadyVisible = waitForUiAction(
-            timeoutMs = 1500L,
-            intervalMs = 200L,
-        ) { isForceStopConfirmDialogVisible() }
+        val dialogAlreadyVisible = waitForUiAction(1500L, 200L) {
+            isForceStopConfirmDialogVisible(scanCurrentTree())
+        }
         if (dialogAlreadyVisible) {
-            val confirmed = waitForUiAction(
-                timeoutMs = 4000L,
-                intervalMs = 250L,
-            ) { tryClickForceStopConfirm() }
-            if (!confirmed) {
-                Log.d(TAG, "Force stop confirm dialog not detected for $packageName")
-                logUiSnapshot("force_stop_confirm_not_found")
-            }
+            val confirmed = waitForUiAction(4000L, 250L) { tryClickForceStopConfirm() }
+            if (!confirmed) logUiSnapshot("force_stop_confirm_not_found")
             service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME)
             return ForceStopUiResult(true, confirmed, if (confirmed) "confirm_clicked" else "confirm_not_found")
         }
@@ -89,78 +81,97 @@ class ForceStopAutomation(
         val buttonDeadline = SystemClock.elapsedRealtime() + 2500L
         while (SystemClock.elapsedRealtime() < buttonDeadline) {
             buttonState = evaluateForceStopButtonState(appLabel, packageName)
-            if (buttonState == ForceStopButtonState.CLICKED ||
-                buttonState == ForceStopButtonState.DISABLED
-            ) {
-                break
-            }
+            if (buttonState == ForceStopButtonState.CLICKED || buttonState == ForceStopButtonState.DISABLED) break
             SystemClock.sleep(300L)
         }
 
         if (buttonState == ForceStopButtonState.DISABLED) {
             service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME)
-            return ForceStopUiResult(
-                attempted = true,
-                success = true,
-                reason = "force_stop_disabled",
-            )
+            return ForceStopUiResult(true, true, "force_stop_disabled")
         }
 
         if (buttonState != ForceStopButtonState.CLICKED) {
-            val confirmed = waitForUiAction(
-                timeoutMs = 1000L,
-                intervalMs = 200L,
-            ) { tryClickForceStopConfirm() }
+            val confirmed = waitForUiAction(1000L, 200L) { tryClickForceStopConfirm() }
             if (confirmed) {
                 service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME)
-                return ForceStopUiResult(
-                    attempted = true,
-                    success = true,
-                    reason = "confirm_clicked",
-                )
+                return ForceStopUiResult(true, true, "confirm_clicked")
             }
-            val openVisible = isOpenButtonVisible(flattenElements(stateRepo.getVisibleElements()))
+            val openVisible = isOpenButtonVisible(scanCurrentTree())
             if (openVisible) {
                 service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME)
-                return ForceStopUiResult(
-                    attempted = true,
-                    success = true,
-                    reason = "force_stop_unavailable",
-                )
+                return ForceStopUiResult(true, true, "force_stop_unavailable")
             }
-            Log.d(TAG, "Force stop button not found for $packageName")
             logUiSnapshot("force_stop_button_not_found")
             service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME)
-            return ForceStopUiResult(
-                attempted = true,
-                success = false,
-                reason = "force_stop_button_not_found",
-            )
+            return ForceStopUiResult(true, false, "force_stop_button_not_found")
         }
 
-        val confirmed = waitForUiAction(
-            timeoutMs = 4000L,
-            intervalMs = 250L,
-        ) { tryClickForceStopConfirm() }
-        if (!confirmed) {
-            Log.d(TAG, "Force stop confirm dialog not detected for $packageName")
-            logUiSnapshot("force_stop_confirm_not_found")
-        }
+        val confirmed = waitForUiAction(4000L, 250L) { tryClickForceStopConfirm() }
+        if (!confirmed) logUiSnapshot("force_stop_confirm_not_found")
         service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME)
         return ForceStopUiResult(true, confirmed, if (confirmed) "confirm_clicked" else "confirm_not_found")
     }
 
-    private fun evaluateForceStopButtonState(
-        appLabel: String?,
-        packageName: String,
-    ): ForceStopButtonState {
-        val elements = flattenElements(stateRepo.getVisibleElements())
+    // ---- Tree scanning ----
+
+    /** Scans the current accessibility tree into a flat list of FsNodes. */
+    private fun scanCurrentTree(): List<FsNode> {
+        val root = DroidrunAccessibilityService.getInstance()?.rootInActiveWindow ?: return emptyList()
+        val all = mutableListOf<FsNode>()
+        try {
+            buildFsTree(root, null, all)
+        } catch (e: Exception) {
+            Log.e(TAG, "Error scanning tree: ${e.message}", e)
+        }
+        // Don't recycle root — the FsNodes hold references to nodeInfo copies
+        return all
+    }
+
+    private fun buildFsTree(
+        node: AccessibilityNodeInfo,
+        parent: FsNode?,
+        flatList: MutableList<FsNode>,
+    ): FsNode? {
+        val rect = Rect()
+        node.getBoundsInScreen(rect)
+
+        val text = node.text?.toString() ?: ""
+        val contentDesc = node.contentDescription?.toString() ?: ""
+        val className = node.className?.toString() ?: ""
+
+        val displayText = when {
+            text.isNotEmpty() -> text
+            contentDesc.isNotEmpty() -> contentDesc
+            else -> className.substringAfterLast('.')
+        }
+
+        val fsNode = FsNode(
+            nodeInfo = node,
+            rect = rect,
+            text = displayText,
+            className = className.substringAfterLast('.'),
+            parent = parent,
+        )
+        parent?.children?.add(fsNode)
+        flatList.add(fsNode)
+
+        for (i in 0 until node.childCount) {
+            val child = node.getChild(i) ?: continue
+            buildFsTree(child, fsNode, flatList)
+        }
+
+        return fsNode
+    }
+
+    // ---- Automation logic (same as before but using FsNode) ----
+
+    private fun evaluateForceStopButtonState(appLabel: String?, packageName: String): ForceStopButtonState {
+        val elements = scanCurrentTree()
         if (isForceStopConfirmDialogVisible(elements)) return ForceStopButtonState.NOT_READY
         if (!isAppInfoScreenVisible(elements, appLabel, packageName)) return ForceStopButtonState.NOT_READY
         val button = findForceStopButton(elements) ?: return ForceStopButtonState.NOT_FOUND
-        val info = button.nodeInfo
-        if (!info.isEnabled) return ForceStopButtonState.DISABLED
-        return if (info.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+        if (!button.nodeInfo.isEnabled) return ForceStopButtonState.DISABLED
+        return if (button.nodeInfo.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
             ForceStopButtonState.CLICKED
         } else {
             ForceStopButtonState.CLICK_FAILED
@@ -168,31 +179,21 @@ class ForceStopAutomation(
     }
 
     private fun tryClickForceStopConfirm(): Boolean {
-        val elements = flattenElements(stateRepo.getVisibleElements())
+        val elements = scanCurrentTree()
         if (!isForceStopConfirmDialogVisible(elements)) return false
         val dialogButton = findDialogPositiveButton(elements)
-        val info = dialogButton?.nodeInfo
-        if (info != null && info.isEnabled) {
-            return info.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+        if (dialogButton != null && dialogButton.nodeInfo.isEnabled) {
+            return dialogButton.nodeInfo.performAction(AccessibilityNodeInfo.ACTION_CLICK)
         }
         if (!isEnglishLocale()) return false
-        val button = findBestClickableMatch(
-            elements,
-            listOf("force stop", "force-stop", "ok", "yes", "confirm"),
-        )
-        val fallbackInfo = button?.nodeInfo ?: return false
-        if (!fallbackInfo.isEnabled) return false
-        return fallbackInfo.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+        val button = findBestClickableMatch(elements, listOf("force stop", "force-stop", "ok", "yes", "confirm"))
+        if (button != null && button.nodeInfo.isEnabled) {
+            return button.nodeInfo.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+        }
+        return false
     }
 
-    private fun isForceStopConfirmDialogVisible(): Boolean {
-        val elements = flattenElements(stateRepo.getVisibleElements())
-        return isForceStopConfirmDialogVisible(elements)
-    }
-
-    private fun isForceStopConfirmDialogVisible(
-        elements: List<ElementNode>,
-    ): Boolean {
+    private fun isForceStopConfirmDialogVisible(elements: List<FsNode>): Boolean {
         var hasDialogText = false
         var hasButtons = false
         var hasButtonPanel = false
@@ -201,21 +202,13 @@ class ForceStopAutomation(
             if (viewId == "com.android.settings:id/alertTitle" ||
                 viewId == "android:id/alertTitle" ||
                 viewId == "android:id/message"
-            ) {
-                hasDialogText = true
-            }
-            if (viewId == "android:id/button1" || viewId == "android:id/button2") {
-                hasButtons = true
-            }
+            ) hasDialogText = true
+            if (viewId == "android:id/button1" || viewId == "android:id/button2") hasButtons = true
             if (viewId == "com.android.settings:id/buttonPanel" ||
                 viewId == "android:id/buttonPanel"
-            ) {
-                hasButtonPanel = true
-            }
+            ) hasButtonPanel = true
         }
-        if (hasButtons && (hasDialogText || hasButtonPanel)) {
-            return true
-        }
+        if (hasButtons && (hasDialogText || hasButtonPanel)) return true
 
         val dialogButtons = findDialogButtonRow(elements)
         if (dialogButtons.size < 2) return false
@@ -233,10 +226,7 @@ class ForceStopAutomation(
             if (!element.className.contains("TextView", ignoreCase = true)) return@filter false
             if (element.text.isBlank()) return@filter false
             if (element.rect.bottom > buttonsTop) return@filter false
-            val overlaps =
-                element.rect.right >= left - horizontalMargin &&
-                    element.rect.left <= right + horizontalMargin
-            overlaps
+            element.rect.right >= left - horizontalMargin && element.rect.left <= right + horizontalMargin
         }
         if (titleCandidates.isEmpty()) return false
         left = minOf(left, titleCandidates.minOf { it.rect.left })
@@ -255,146 +245,90 @@ class ForceStopAutomation(
         return true
     }
 
-    private fun findDialogButtonRow(
-        elements: List<ElementNode>,
-    ): List<ElementNode> {
+    private fun findDialogButtonRow(elements: List<FsNode>): List<FsNode> {
         val screenWidth = elements.maxOfOrNull { it.rect.right }?.toFloat()?.coerceAtLeast(1f) ?: return emptyList()
         val screenHeight = elements.maxOfOrNull { it.rect.bottom }?.toFloat()?.coerceAtLeast(1f) ?: return emptyList()
         val minButtonWidth = screenWidth * 0.12f
         val minButtonHeight = screenHeight * 0.03f
         val candidates = elements.filter { element ->
-            val info = element.nodeInfo
-            val width = element.rect.width().toFloat()
-            val height = element.rect.height().toFloat()
             val isButtonClass = element.className.contains("Button", ignoreCase = true)
-            (info.isClickable || isButtonClass) && width >= minButtonWidth && height >= minButtonHeight
+            (element.nodeInfo.isClickable || isButtonClass) &&
+                element.rect.width() >= minButtonWidth && element.rect.height() >= minButtonHeight
         }
         if (candidates.isEmpty()) return emptyList()
         val tolerance = screenHeight * 0.04f
-        val rows = mutableListOf<MutableList<ElementNode>>()
+        val rows = mutableListOf<MutableList<FsNode>>()
         for (candidate in candidates) {
             val centerY = candidate.rect.centerY().toFloat()
             val row = rows.firstOrNull { group ->
-                val groupCenter = group.first().rect.centerY().toFloat()
-                kotlin.math.abs(groupCenter - centerY) <= tolerance
+                kotlin.math.abs(group.first().rect.centerY().toFloat() - centerY) <= tolerance
             }
-            if (row != null) {
-                row.add(candidate)
-            } else {
-                rows.add(mutableListOf(candidate))
-            }
+            if (row != null) row.add(candidate) else rows.add(mutableListOf(candidate))
         }
-        val bestRow = rows
-            .filter { it.size >= 2 }
+        return rows.filter { it.size >= 2 }
             .maxByOrNull { row ->
-                val minX = row.minOf { it.rect.left }
-                val maxX = row.maxOf { it.rect.right }
-                val span = (maxX - minX).toFloat()
-                val centerY = row.first().rect.centerY().toFloat()
-                span + centerY
-            }
-        return bestRow ?: emptyList()
+                val span = (row.maxOf { it.rect.right } - row.minOf { it.rect.left }).toFloat()
+                span + row.first().rect.centerY().toFloat()
+            } ?: emptyList()
     }
 
-    private fun isAppInfoScreenVisible(
-        elements: List<ElementNode>,
-        appLabel: String?,
-        packageName: String,
-    ): Boolean {
+    private fun isAppInfoScreenVisible(elements: List<FsNode>, appLabel: String?, packageName: String): Boolean {
         if (isForceStopConfirmDialogVisible(elements)) return true
         val hasForceStopText = if (isEnglishLocale()) {
-            elements.any { element ->
-                val text = element.text.lowercase()
-                val desc = element.nodeInfo.contentDescription?.toString()?.lowercase().orEmpty()
-                text.contains("force stop") || desc.contains("force stop")
+            elements.any { e ->
+                val t = e.text.lowercase()
+                val d = e.nodeInfo.contentDescription?.toString()?.lowercase().orEmpty()
+                t.contains("force stop") || d.contains("force stop")
             }
-        } else {
-            false
-        }
+        } else false
         val labelVisible = isAppLabelVisible(elements, appLabel, packageName)
         val hasForceStopButton = findForceStopButton(elements) != null
         if (!labelVisible) return false
-        return if (isEnglishLocale()) {
-            hasForceStopText && hasForceStopButton
-        } else {
-            hasForceStopButton
-        }
+        return if (isEnglishLocale()) hasForceStopText && hasForceStopButton else hasForceStopButton
     }
 
-    private fun isAppLabelVisible(
-        elements: List<ElementNode>,
-        appLabel: String?,
-        packageName: String,
-    ): Boolean {
+    private fun isAppLabelVisible(elements: List<FsNode>, appLabel: String?, packageName: String): Boolean {
         val label = appLabel?.trim().orEmpty().lowercase()
-        val minLength = 3
         return elements.any { element ->
             val text = element.text.lowercase()
             val desc = element.nodeInfo.contentDescription?.toString()?.lowercase().orEmpty()
-            val labelMatch =
-                label.length >= minLength &&
-                    (text.contains(label) || desc.contains(label))
-            val packageMatch = text.contains(packageName) || desc.contains(packageName)
-            labelMatch || packageMatch
+            (label.length >= 3 && (text.contains(label) || desc.contains(label))) ||
+                text.contains(packageName) || desc.contains(packageName)
         }
     }
 
-    private fun findForceStopButton(
-        elements: List<ElementNode>,
-    ): ElementNode? {
-        val idMatches = listOf(
-            "force_stop",
-            "force_stop_button",
-            "button_force_stop",
-            "forceStop",
-        )
+    private fun findForceStopButton(elements: List<FsNode>): FsNode? {
+        val idMatches = listOf("force_stop", "force_stop_button", "button_force_stop", "forceStop")
         for (element in elements) {
             val viewId = element.nodeInfo.viewIdResourceName.orEmpty()
-            if (idMatches.any { token -> viewId.contains(token, ignoreCase = true) }) {
-                return element
-            }
+            if (idMatches.any { viewId.contains(it, ignoreCase = true) }) return element
         }
         if (isEnglishLocale()) {
-            val textMatch = findClickableForText(
-                elements,
-                listOf("force stop", "force-stop"),
-            )
+            val textMatch = findClickableForText(elements, listOf("force stop", "force-stop"))
             if (textMatch != null) return textMatch
         }
-        val settingsButton = findSettingsActionButton(elements)
-        if (settingsButton != null) return settingsButton
-        val actionRowButton = findActionRowForceStopFallback(elements)
-        if (actionRowButton != null) return actionRowButton
+        findSettingsActionButton(elements)?.let { return it }
+        findActionRowForceStopFallback(elements)?.let { return it }
         if (!isEnglishLocale()) return null
         return findBestClickableMatch(elements, listOf("force stop", "force-stop"))
     }
 
-    private fun findClickableForText(
-        elements: List<ElementNode>,
-        needles: List<String>,
-    ): ElementNode? {
+    private fun findClickableForText(elements: List<FsNode>, needles: List<String>): FsNode? {
         val matches = elements.filter { element ->
-            val text = element.text.lowercase()
-            val desc = element.nodeInfo.contentDescription?.toString()?.lowercase().orEmpty()
-            needles.any { needle -> text.contains(needle) || desc.contains(needle) }
+            val t = element.text.lowercase()
+            val d = element.nodeInfo.contentDescription?.toString()?.lowercase().orEmpty()
+            needles.any { t.contains(it) || d.contains(it) }
         }
         for (match in matches) {
             val ancestor = findClickableAncestor(match)
             if (ancestor != null) return ancestor
-            val containing = elements.filter { element ->
-                element.nodeInfo.isClickable && element.rect.contains(match.rect)
-            }
-            if (containing.isNotEmpty()) {
-                return containing.minBy { it.rect.width() * it.rect.height() }
-            }
+            val containing = elements.filter { it.nodeInfo.isClickable && it.rect.contains(match.rect) }
+            if (containing.isNotEmpty()) return containing.minBy { it.rect.width() * it.rect.height() }
         }
         return null
     }
 
-    private fun findClickableAncestor(
-        node: ElementNode,
-        maxDepth: Int = 6,
-    ): ElementNode? {
+    private fun findClickableAncestor(node: FsNode, maxDepth: Int = 6): FsNode? {
         var current = node.parent
         var depth = 0
         while (current != null && depth < maxDepth) {
@@ -405,10 +339,8 @@ class ForceStopAutomation(
         return null
     }
 
-    private fun findSettingsActionButton(
-        elements: List<ElementNode>,
-    ): ElementNode? {
-        val candidates = mutableMapOf<Int, ElementNode>()
+    private fun findSettingsActionButton(elements: List<FsNode>): FsNode? {
+        val candidates = mutableMapOf<Int, FsNode>()
         for (element in elements) {
             val viewId = element.nodeInfo.viewIdResourceName.orEmpty()
             if (viewId.startsWith("android:id/button")) continue
@@ -420,47 +352,25 @@ class ForceStopAutomation(
         return if (maxIndex >= 3) candidates[maxIndex] else null
     }
 
-    private fun findActionRowForceStopFallback(
-        elements: List<ElementNode>,
-    ): ElementNode? {
+    private fun findActionRowForceStopFallback(elements: List<FsNode>): FsNode? {
         if (elements.isEmpty()) return null
         val screenWidth = elements.maxOf { it.rect.right }.toFloat().coerceAtLeast(1f)
         val screenHeight = elements.maxOf { it.rect.bottom }.toFloat().coerceAtLeast(1f)
-        val minWidth = screenWidth * 0.2f
-        val minHeight = screenHeight * 0.05f
-        val candidates = elements.filter { element ->
-            val info = element.nodeInfo
-            if (!info.isClickable) return@filter false
-            val width = element.rect.width().toFloat()
-            val height = element.rect.height().toFloat()
-            width >= minWidth && height >= minHeight
+        val candidates = elements.filter { e ->
+            e.nodeInfo.isClickable && e.rect.width() >= screenWidth * 0.2f && e.rect.height() >= screenHeight * 0.05f
         }
         if (candidates.isEmpty()) return null
         val tolerance = screenHeight * 0.08f
-        val groups = mutableListOf<MutableList<ElementNode>>()
-        for (candidate in candidates) {
-            val centerY = candidate.rect.centerY().toFloat()
-            val group = groups.firstOrNull { group ->
-                val groupCenter = group.first().rect.centerY().toFloat()
-                kotlin.math.abs(groupCenter - centerY) <= tolerance
-            }
-            if (group != null) {
-                group.add(candidate)
-            } else {
-                groups.add(mutableListOf(candidate))
-            }
+        val groups = mutableListOf<MutableList<FsNode>>()
+        for (c in candidates) {
+            val cy = c.rect.centerY().toFloat()
+            val g = groups.firstOrNull { kotlin.math.abs(it.first().rect.centerY().toFloat() - cy) <= tolerance }
+            if (g != null) g.add(c) else groups.add(mutableListOf(c))
         }
-        val bestGroup = groups
-            .filter { it.size >= 3 }
-            .maxByOrNull { group ->
-                val minX = group.minOf { it.rect.left }
-                val maxX = group.maxOf { it.rect.right }
-                val span = (maxX - minX).toFloat()
-                span
-            } ?: return null
-        val minX = bestGroup.minOf { it.rect.left }
-        val maxX = bestGroup.maxOf { it.rect.right }
-        val span = (maxX - minX).toFloat()
+        val bestGroup = groups.filter { it.size >= 3 }.maxByOrNull { g ->
+            (g.maxOf { it.rect.right } - g.minOf { it.rect.left }).toFloat()
+        } ?: return null
+        val span = (bestGroup.maxOf { it.rect.right } - bestGroup.minOf { it.rect.left }).toFloat()
         if (span < screenWidth * 0.6f) return null
         return bestGroup.maxByOrNull { it.rect.right }
     }
@@ -475,49 +385,31 @@ class ForceStopAutomation(
         return if (digit in 1..4) digit else null
     }
 
-    private fun isOpenButtonVisible(
-        elements: List<ElementNode>,
-    ): Boolean {
-        val idMatches = listOf("launch", "open")
+    private fun isOpenButtonVisible(elements: List<FsNode>): Boolean {
         for (element in elements) {
-            val info = element.nodeInfo
-            val viewId = info.viewIdResourceName.orEmpty()
-            if (idMatches.any { token -> viewId.contains(token, ignoreCase = true) }) {
-                return true
-            }
+            val viewId = element.nodeInfo.viewIdResourceName.orEmpty()
+            if (listOf("launch", "open").any { viewId.contains(it, ignoreCase = true) }) return true
             if (isEnglishLocale()) {
-                val text = element.text.lowercase()
-                val desc = info.contentDescription?.toString()?.lowercase().orEmpty()
-                if (text == "open" || desc == "open") return true
+                val t = element.text.lowercase()
+                val d = element.nodeInfo.contentDescription?.toString()?.lowercase().orEmpty()
+                if (t == "open" || d == "open") return true
             }
         }
         return false
     }
 
-    private fun isEnglishLocale(): Boolean {
-        return Locale.getDefault().language.equals("en", ignoreCase = true)
-    }
+    private fun isEnglishLocale(): Boolean = Locale.getDefault().language.equals("en", ignoreCase = true)
 
-    private fun findDialogPositiveButton(
-        elements: List<ElementNode>,
-    ): ElementNode? {
-        val byId = findBestClickableById(
-            elements,
-            listOf("android:id/button1", "com.android.settings:id/button1"),
-        )
+    private fun findDialogPositiveButton(elements: List<FsNode>): FsNode? {
+        val byId = findBestClickableById(elements, listOf("android:id/button1", "com.android.settings:id/button1"))
         if (byId != null) return byId
-
         val row = findDialogButtonRow(elements)
         val rightmost = row.maxByOrNull { it.rect.right } ?: return null
         val ancestor = if (rightmost.nodeInfo.isClickable) null else findClickableAncestor(rightmost)
         return ancestor ?: rightmost
     }
 
-    private fun waitForUiAction(
-        timeoutMs: Long,
-        intervalMs: Long,
-        action: () -> Boolean,
-    ): Boolean {
+    private fun waitForUiAction(timeoutMs: Long, intervalMs: Long, action: () -> Boolean): Boolean {
         val deadline = SystemClock.elapsedRealtime() + timeoutMs
         while (SystemClock.elapsedRealtime() < deadline) {
             if (action()) return true
@@ -526,62 +418,32 @@ class ForceStopAutomation(
         return false
     }
 
-    private fun findBestClickableMatch(
-        elements: List<ElementNode>,
-        needles: List<String>,
-    ): ElementNode? {
-        var best: ElementNode? = null
+    private fun findBestClickableMatch(elements: List<FsNode>, needles: List<String>): FsNode? {
+        var best: FsNode? = null
         var bestScore = Int.MAX_VALUE
         for (element in elements) {
-            val info = element.nodeInfo
-            if (!info.isClickable) continue
-            val text = element.text.lowercase()
-            val desc = info.contentDescription?.toString()?.lowercase().orEmpty()
+            if (!element.nodeInfo.isClickable) continue
+            val t = element.text.lowercase()
+            val d = element.nodeInfo.contentDescription?.toString()?.lowercase().orEmpty()
             for (needle in needles) {
-                val score = scoreStringMatch(text, needle) ?: scoreStringMatch(desc, needle)
-                if (score != null && score < bestScore) {
-                    best = element
-                    bestScore = score
-                }
+                val score = scoreStringMatch(t, needle) ?: scoreStringMatch(d, needle)
+                if (score != null && score < bestScore) { best = element; bestScore = score }
             }
         }
         return best
     }
 
-    private fun findBestClickableById(
-        elements: List<ElementNode>,
-        viewIdMatches: List<String>,
-    ): ElementNode? {
+    private fun findBestClickableById(elements: List<FsNode>, viewIdMatches: List<String>): FsNode? {
         for (element in elements) {
-            val info = element.nodeInfo
-            if (!info.isClickable) continue
-            val viewId = info.viewIdResourceName ?: continue
-            if (viewIdMatches.any { match ->
-                    viewId.equals(match, ignoreCase = true) || viewId.endsWith(match)
-                }
-            ) {
-                return element
-            }
+            if (!element.nodeInfo.isClickable) continue
+            val viewId = element.nodeInfo.viewIdResourceName ?: continue
+            if (viewIdMatches.any { viewId.equals(it, ignoreCase = true) || viewId.endsWith(it) }) return element
         }
         return null
     }
 
-    private fun flattenElements(
-        elements: List<ElementNode>
-    ): List<ElementNode> {
-        val all = mutableListOf<ElementNode>()
-        fun collect(node: ElementNode) {
-            all.add(node)
-            node.children.forEach { child -> collect(child) }
-        }
-        elements.forEach { root -> collect(root) }
-        return all
-    }
-
     private fun logUiSnapshot(reason: String) {
-        val elements = flattenElements(stateRepo.getVisibleElements())
-        val total = elements.size
-        val maxLines = 80
+        val elements = scanCurrentTree()
         val sb = StringBuilder()
         var lines = 0
         for (element in elements) {
@@ -593,12 +455,11 @@ class ForceStopAutomation(
             if (text.isNotEmpty()) sb.append("text='").append(text).append("' ")
             if (desc.isNotEmpty()) sb.append("desc='").append(desc).append("' ")
             if (viewId.isNotEmpty()) sb.append("id='").append(viewId).append("' ")
-            sb.append("rect=").append(element.rect.toShortString())
-            sb.append('\n')
+            sb.append("rect=").append(element.rect.toShortString()).append('\n')
             lines++
-            if (lines >= maxLines) break
+            if (lines >= 80) break
         }
-        Log.d(TAG, "UI snapshot reason=$reason total=$total listed=$lines\n$sb")
+        Log.d(TAG, "UI snapshot reason=$reason total=${elements.size} listed=$lines\n$sb")
     }
 
     private fun scoreStringMatch(haystack: String, needle: String): Int? {

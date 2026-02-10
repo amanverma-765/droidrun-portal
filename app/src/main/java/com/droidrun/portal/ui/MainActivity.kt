@@ -162,15 +162,14 @@ class MainActivity : AppCompatActivity(), ConfigManager.ConfigChangeListener {
         binding.btnResetOffset.setOnClickListener {
             val accessibilityService = DroidrunAccessibilityService.getInstance()
             if (accessibilityService != null) {
-                // Force re-calculation
-                accessibilityService.setAutoOffsetEnabled(true)
+                // Reset offset to 0
+                accessibilityService.setOverlayOffset(0)
 
-                // Update UI with the new calculated value
-                val newOffset = accessibilityService.getOverlayOffset()
-                updateOffsetSlider(newOffset)
-                updateOffsetInputField(newOffset)
+                // Update UI with the new value
+                updateOffsetSlider(0)
+                updateOffsetInputField(0)
 
-                Toast.makeText(this, "Auto-offset reset: $newOffset", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, "Offset reset to 0", Toast.LENGTH_SHORT).show()
             } else {
                 Toast.makeText(this, "Service not available", Toast.LENGTH_SHORT).show()
             }

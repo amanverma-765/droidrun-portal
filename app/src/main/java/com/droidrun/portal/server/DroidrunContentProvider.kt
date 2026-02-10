@@ -79,23 +79,20 @@ class DroidrunContentProvider : ContentProvider() {
     private fun getHandler(): ApiHandler? {
         if (apiHandler != null) return apiHandler
 
-        val service = DroidrunAccessibilityService.getInstance()
-        if (service != null && context != null) {
+        val controller = com.riva.core.controller.RivaController.getInstance()
+        if (controller != null && context != null) {
             apiHandler = ApiHandler(
-                stateRepo = StateRepository(service),
+                stateRepo = StateRepository(controller),
                 getKeyboardIME = { DroidrunKeyboardIME.getInstance() },
                 getPackageManager = { context!!.packageManager },
                 appVersionProvider = {
                     try {
-                        context!!.packageManager.getPackageInfo(
-                            context!!.packageName,
-                            0
-                        ).versionName
+                        context!!.packageManager.getPackageInfo(context!!.packageName, 0).versionName
                     } catch (e: Exception) {
                         "unknown"
                     }
                 },
-                context = context!!
+                context = context!!,
             )
         }
         return apiHandler
@@ -117,13 +114,7 @@ class DroidrunContentProvider : ContentProvider() {
             } else {
                 when (uriMatcher.match(uri)) {
                     A11Y_TREE -> handler.getTree()
-                    A11Y_TREE_FULL -> handler.getTreeFull(
-                        uri.getBooleanQueryParameter(
-                            "filter",
-                            true
-                        )
-                    )
-
+                    A11Y_TREE_FULL -> handler.getTreeFull(uri.getBooleanQueryParameter("filter", true))
                     PHONE_STATE -> handler.getPhoneState()
                     PING -> handler.ping()
                     STATE -> handler.getState()
@@ -135,7 +126,6 @@ class DroidrunContentProvider : ContentProvider() {
                 }
             }
             cursor.addRow(arrayOf(response.toJson()))
-
         } catch (e: Exception) {
             Log.e(TAG, "Query execution failed", e)
             cursor.addRow(arrayOf(ApiResponse.Error("Execution failed: ${e.message}").toJson()))
@@ -147,14 +137,12 @@ class DroidrunContentProvider : ContentProvider() {
     private fun getStringValue(values: ContentValues?, key: String): String? {
         if (values == null) return null
         if (values.containsKey(key)) return values.getAsString(key)
-
         val base64Key = "${key}_base64"
         if (values.containsKey(base64Key)) {
             val encoded = values.getAsString(base64Key)
             return try {
                 String(Base64.decode(encoded, Base64.DEFAULT))
             } catch (e: Exception) {
-                Log.e(TAG, "Failed to decode base64 for $key", e)
                 null
             }
         }
@@ -168,62 +156,50 @@ class DroidrunContentProvider : ContentProvider() {
         }
 
         val result = try {
-            val response = when (uriMatcher.match(uri)) {
+            when (uriMatcher.match(uri)) {
                 KEYBOARD_ACTIONS -> {
                     val action = uri.lastPathSegment
                     val vals = values ?: ContentValues()
                     when (action) {
                         "input" -> handler.keyboardInput(
                             vals.getAsString("base64_text") ?: "",
-                            vals.getAsBoolean("clear") ?: true
+                            vals.getAsBoolean("clear") ?: true,
                         )
-
                         "clear" -> handler.keyboardClear()
                         "key" -> handler.keyboardKey(vals.getAsInteger("key_code") ?: 0)
                         else -> ApiResponse.Error("Unknown keyboard action")
                     }
                 }
-
                 OVERLAY_OFFSET -> {
                     val offset = values?.getAsInteger("offset") ?: 0
                     handler.setOverlayOffset(offset)
                 }
-
                 SOCKET_PORT -> {
                     val port = values?.getAsInteger("port") ?: 0
                     handler.setSocketPort(port)
                 }
-
                 OVERLAY_VISIBLE -> {
                     val visible = values?.getAsBoolean("visible") ?: true
                     handler.setOverlayVisible(visible)
                 }
-
                 TOGGLE_SOCKET_SERVER -> {
                     val port = values?.getAsInteger("port") ?: configManager.socketServerPort
                     val enabled = values?.getAsBoolean("enabled") ?: true
-
                     if (values?.containsKey("port") == true) {
                         configManager.setSocketServerPortWithNotification(port)
                     }
                     configManager.setSocketServerEnabledWithNotification(enabled)
-
                     ApiResponse.Success("HTTP server ${if (enabled) "enabled" else "disabled"} on port $port")
                 }
-
                 TOGGLE_WEBSOCKET_SERVER -> {
                     val port = values?.getAsInteger("port") ?: configManager.websocketPort
                     val enabled = values?.getAsBoolean("enabled") ?: true
-
-                    // Apply port change first so enabling starts on the requested port.
                     if (values?.containsKey("port") == true) {
                         configManager.setWebSocketPortWithNotification(port)
                     }
                     configManager.setWebSocketEnabledWithNotification(enabled)
-
                     ApiResponse.Success("WebSocket server ${if (enabled) "enabled" else "disabled"} on port $port")
                 }
-
                 CONFIGURE_REVERSE_CONNECTION -> {
                     val url = getStringValue(values, "url")
                     val token = getStringValue(values, "token")
@@ -231,55 +207,30 @@ class DroidrunContentProvider : ContentProvider() {
                     val enabled = values?.getAsBoolean("enabled")
 
                     var message = "Updated reverse connection config:"
-
-                    if (url != null) {
-                        configManager.reverseConnectionUrl = url
-                        message += " url=$url"
-                    }
-                    if (token != null) {
-                        configManager.reverseConnectionToken = token
-                        message += " token=***"
-                    }
-                    if (serviceKey != null) {
-                        configManager.reverseConnectionServiceKey = serviceKey
-                        message += " service_key=***"
-                    }
+                    if (url != null) { configManager.reverseConnectionUrl = url; message += " url=$url" }
+                    if (token != null) { configManager.reverseConnectionToken = token; message += " token=***" }
+                    if (serviceKey != null) { configManager.reverseConnectionServiceKey = serviceKey; message += " service_key=***" }
                     if (enabled != null) {
                         configManager.reverseConnectionEnabled = enabled
                         message += " enabled=$enabled"
-
-                        val serviceIntent = android.content.Intent(
-                            context,
-                            ReverseConnectionService::class.java
-                        )
-                        if (enabled) {
-                            context!!.startForegroundService(serviceIntent)
-                        } else {
-                            context!!.stopService(serviceIntent)
-                        }
+                        val serviceIntent = android.content.Intent(context, ReverseConnectionService::class.java)
+                        if (enabled) context!!.startForegroundService(serviceIntent)
+                        else context!!.stopService(serviceIntent)
                     }
-
                     ApiResponse.Success(message)
                 }
-
                 TOGGLE_PRODUCTION_MODE -> {
                     val enabled = values?.getAsBoolean("enabled") ?: false
                     configManager.productionMode = enabled
-                    val intent =
-                        android.content.Intent("com.droidrun.portal.PRODUCTION_MODE_CHANGED")
-                    context!!.sendBroadcast(intent)
-
+                    context!!.sendBroadcast(android.content.Intent("com.droidrun.portal.PRODUCTION_MODE_CHANGED"))
                     ApiResponse.Success("Production mode set to $enabled")
                 }
-
                 else -> ApiResponse.Error("Unsupported insert endpoint")
             }
-            response
         } catch (e: Exception) {
             ApiResponse.Error("Exception: ${e.message}")
         }
 
-        // Convert response to URI
         return if (result is ApiResponse.Success) {
             "content://$AUTHORITY/result?status=success&message=${Uri.encode(result.data.toString())}".toUri()
         } else {
@@ -289,12 +240,6 @@ class DroidrunContentProvider : ContentProvider() {
     }
 
     override fun delete(uri: Uri, selection: String?, selectionArgs: Array<String>?): Int = 0
-    override fun update(
-        uri: Uri,
-        values: ContentValues?,
-        selection: String?,
-        selectionArgs: Array<String>?
-    ): Int = 0
-
+    override fun update(uri: Uri, values: ContentValues?, selection: String?, selectionArgs: Array<String>?): Int = 0
     override fun getType(uri: Uri): String? = null
 }

@@ -1,4 +1,4 @@
-package com.droidrun.portal.accessibility
+package com.riva.core.controller.internal
 
 import android.graphics.Rect
 import android.view.accessibility.AccessibilityNodeInfo
@@ -6,37 +6,24 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * Utility class for building comprehensive JSON representations of accessibility trees
+ * Builds comprehensive JSON representations of the full accessibility tree.
+ * Moved from app module's accessibility/ package.
  */
-object AccessibilityTreeBuilder {
+internal object AccessibilityTreeBuilder {
 
-    private const val MIN_ELEMENT_SIZE = 5
+    private const val VISIBILITY_THRESHOLD = 0.01f
 
-    private const val VISIBILITY_THRESHOLD = 0.01f  // 1% visibility threshold
-
-    /**
-     * Builds a comprehensive JSON object from an AccessibilityNodeInfo node,
-     * extracting all available properties and recursively processing children.
-     * Optionally filters out nodes that are less than 10% visible on screen.
-     *
-     * @param node The AccessibilityNodeInfo to convert to JSON
-     * @param screenBounds The visible screen bounds for filtering (null to disable filtering)
-     * @return JSONObject containing all extractable node information, or null if filtered out
-     */
     fun buildFullAccessibilityTreeJson(
         node: AccessibilityNodeInfo,
-        screenBounds: Rect? = null
+        screenBounds: Rect? = null,
     ): JSONObject? {
-        // Get bounds for this node
         val rect = Rect()
         node.getBoundsInScreen(rect)
 
-        // Check this node's validity (only if filtering is enabled)
         val nodePassesFilter = if (screenBounds != null) {
-            val visiblePercentage = getVisiblePercentage(rect, screenBounds)
-            visiblePercentage >= VISIBILITY_THRESHOLD
+            getVisiblePercentage(rect, screenBounds) >= VISIBILITY_THRESHOLD
         } else {
-            true  // No filtering, always passes
+            true
         }
 
         // Process children FIRST (before deciding on this node)
@@ -59,14 +46,11 @@ object AccessibilityTreeBuilder {
             return null
         }
 
-        // Build JSON with full properties
         val result = JSONObject().apply {
-            // Basic identification
             put("resourceId", node.viewIdResourceName ?: "")
             put("className", node.className?.toString() ?: "")
             put("packageName", node.packageName?.toString() ?: "")
 
-            // Text content
             put("text", node.text?.toString() ?: "")
             put("contentDescription", node.contentDescription?.toString() ?: "")
             put("hint", node.hintText?.toString() ?: "")
@@ -77,7 +61,6 @@ object AccessibilityTreeBuilder {
             put("paneTitle", node.paneTitle?.toString() ?: "")
             put("error", node.error?.toString() ?: "")
 
-            // Bounds (reuse rect we already computed)
             put("boundsInScreen", JSONObject().apply {
                 put("left", rect.left)
                 put("top", rect.top)
@@ -94,80 +77,44 @@ object AccessibilityTreeBuilder {
                 put("bottom", boundsInParent.bottom)
             })
 
-            // Boolean states - Clickability
             put("isClickable", node.isClickable)
             put("isLongClickable", node.isLongClickable)
             put("isContextClickable", node.isContextClickable)
-
-            // Boolean states - Focus
             put("isFocusable", node.isFocusable)
             put("isFocused", node.isFocused)
             put("isAccessibilityFocused", node.isAccessibilityFocused)
-
-            // Boolean states - Selection
             put("isSelected", node.isSelected)
-
-            // Boolean states - Checkable
             put("isCheckable", node.isCheckable)
             put("isChecked", node.isChecked)
-
-            // Boolean states - Enabled/Visible
             put("isEnabled", node.isEnabled)
             put("isVisibleToUser", node.isVisibleToUser)
-
-            // Boolean states - Editable/Input
             put("isEditable", node.isEditable)
             put("isPassword", node.isPassword)
             put("isShowingHintText", node.isShowingHintText)
-
-            // Boolean states - Scrollable
             put("isScrollable", node.isScrollable)
-
-            // Boolean states - Dismissable
             put("isDismissable", node.isDismissable)
-
-            // Boolean states - Multi-line
             put("isMultiLine", node.isMultiLine)
-
-            // Boolean states - Importance
             put("isImportantForAccessibility", node.isImportantForAccessibility)
-
-            // Boolean states - Screen reader
             put("isScreenReaderFocusable", node.isScreenReaderFocusable)
             put("isHeading", node.isHeading)
             if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
                 put("isTextSelectable", node.isTextSelectable)
             }
 
-            // Text selection info
             if (node.text != null) {
                 put("textSelectionStart", node.textSelectionStart)
                 put("textSelectionEnd", node.textSelectionEnd)
             }
 
-            // Input type
             put("inputType", node.inputType)
-
-            // Live region
             put("liveRegion", node.liveRegion)
-
-            // Window info
             put("windowId", node.windowId)
-
-            // Drawing order
             put("drawingOrder", node.drawingOrder)
-
-            // Max text length
             put("maxTextLength", node.maxTextLength)
-
-            // Movement granularities
             put("movementGranularities", node.movementGranularities)
-
-            // Child and action counts
             put("childCount", node.childCount)
             put("actionCount", node.actionList?.size ?: 0)
 
-            // Range info (for progress bars, sliders, etc.)
             node.rangeInfo?.let { range ->
                 put("rangeInfo", JSONObject().apply {
                     put("type", range.type)
@@ -177,7 +124,6 @@ object AccessibilityTreeBuilder {
                 })
             }
 
-            // Collection info (for lists, grids, etc.)
             node.collectionInfo?.let { collection ->
                 put("collectionInfo", JSONObject().apply {
                     put("rowCount", collection.rowCount)
@@ -187,7 +133,6 @@ object AccessibilityTreeBuilder {
                 })
             }
 
-            // Collection item info (for items in lists/grids)
             node.collectionItemInfo?.let { item ->
                 put("collectionItemInfo", JSONObject().apply {
                     put("rowIndex", item.rowIndex)
@@ -199,7 +144,6 @@ object AccessibilityTreeBuilder {
                 })
             }
 
-            // Touch delegate info
             if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
                 node.touchDelegateInfo?.let { touchDelegate ->
                     put("hasTouchDelegate", true)
@@ -207,7 +151,6 @@ object AccessibilityTreeBuilder {
                 }
             }
 
-            // Extras bundle (custom data)
             val extras = node.extras
             if (extras != null && !extras.isEmpty) {
                 val extrasJson = JSONObject()
@@ -223,21 +166,16 @@ object AccessibilityTreeBuilder {
                             is Float -> extrasJson.put(key, value)
                             else -> extrasJson.put(key, value.toString())
                         }
-                    } catch (e: Exception) {
-                        // Skip if we can't serialize this extra
-                    }
+                    } catch (_: Exception) {}
                 }
                 put("extras", extrasJson)
             }
 
-            // Action list (with all available details)
             val actionsArray = JSONArray()
             node.actionList?.sortedBy { it.id }?.forEach { action ->
                 val actionObj = JSONObject().apply {
                     put("id", action.id)
                     put("label", action.label?.toString() ?: "")
-
-                    // Map common action IDs to readable names
                     val actionName = when (action.id) {
                         AccessibilityNodeInfo.ACTION_CLICK -> "CLICK"
                         AccessibilityNodeInfo.ACTION_LONG_CLICK -> "LONG_CLICK"
@@ -259,35 +197,19 @@ object AccessibilityTreeBuilder {
             }
             put("actionList", actionsArray)
 
-            // Labeling information
-            node.labelFor?.let {
-                put("hasLabelFor", true)
-            }
-            node.labeledBy?.let {
-                put("hasLabeledBy", true)
-            }
-            node.traversalBefore?.let {
-                put("hasTraversalBefore", true)
-            }
-            node.traversalAfter?.let {
-                put("hasTraversalAfter", true)
-            }
+            node.labelFor?.let { it.recycle(); put("hasLabelFor", true) }
+            node.labeledBy?.let { it.recycle(); put("hasLabeledBy", true) }
+            node.traversalBefore?.let { it.recycle(); put("hasTraversalBefore", true) }
+            node.traversalAfter?.let { it.recycle(); put("hasTraversalAfter", true) }
 
-            // Unique ID (API 33+)
             if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
-                node.uniqueId?.let {
-                    put("uniqueId", it)
-                }
+                node.uniqueId?.let { put("uniqueId", it) }
             }
 
-            // Container title (API 34+)
             if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                node.containerTitle?.let {
-                    put("containerTitle", it.toString())
-                }
+                node.containerTitle?.let { put("containerTitle", it.toString()) }
             }
 
-            // Use children array built earlier
             put("children", childrenArray)
         }
 
@@ -298,24 +220,23 @@ object AccessibilityTreeBuilder {
     private fun getVisiblePercentage(rect: Rect, screenBounds: Rect): Float {
         val width = rect.width()
         val height = rect.height()
-        val totalArea = width * height
+        val totalArea = width.toLong() * height.toLong()
 
         if (totalArea <= 0) return 0f
 
-        // Check if element fully contains screen (overflow case)
         if (rect.left <= 0 && rect.top <= 0 &&
-            rect.right >= screenBounds.right && rect.bottom >= screenBounds.bottom) {
+            rect.right >= screenBounds.right && rect.bottom >= screenBounds.bottom
+        ) {
             return 1f
         }
 
-        // Calculate visible portion
         val visibleLeft = maxOf(rect.left, screenBounds.left)
         val visibleTop = maxOf(rect.top, screenBounds.top)
         val visibleRight = minOf(rect.right, screenBounds.right)
         val visibleBottom = minOf(rect.bottom, screenBounds.bottom)
 
-        val visibleWidth = maxOf(0, visibleRight - visibleLeft)
-        val visibleHeight = maxOf(0, visibleBottom - visibleTop)
+        val visibleWidth = maxOf(0, visibleRight - visibleLeft).toLong()
+        val visibleHeight = maxOf(0, visibleBottom - visibleTop).toLong()
         val visibleArea = visibleWidth * visibleHeight
 
         return visibleArea.toFloat() / totalArea.toFloat()

@@ -1,13 +1,13 @@
 package com.droidrun.portal.streaming
 
-import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
 import android.content.res.Resources
 import android.graphics.Path
 import android.view.KeyEvent
 import com.droidrun.portal.input.DroidrunKeyboardIME
 import com.droidrun.portal.service.DroidrunAccessibilityService
-import com.droidrun.portal.input.GestureController
+import com.riva.core.controller.RivaController
+import com.riva.core.controller.action.NavigationAction
 import org.webrtc.DataChannel
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -125,7 +125,7 @@ class ScrcpyControlChannel : DataChannel.Observer {
         val endY = scaledY + (vScroll * scrollDistance)
         val endX = scaledX + (hScroll * scrollDistance)
 
-        GestureController.swipe(
+        RivaController.getInstance()?.swipe(
             scaledX.toInt(), scaledY.toInt(),
             endX.toInt(), endY.toInt(),
             200
@@ -134,7 +134,7 @@ class ScrcpyControlChannel : DataChannel.Observer {
 
     @Suppress("UNUSED_PARAMETER")
     private fun handleBack(data: ByteArray) {
-        GestureController.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)
+        RivaController.getInstance()?.navigate(NavigationAction.BACK)
     }
 
     private fun handleText(data: ByteArray) {
@@ -170,15 +170,15 @@ class ScrcpyControlChannel : DataChannel.Observer {
         // Handle special system keycodes
         when (keycode) {
             KeyEvent.KEYCODE_BACK -> {
-                GestureController.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)
+                RivaController.getInstance()?.navigate(NavigationAction.BACK)
                 return
             }
             KeyEvent.KEYCODE_HOME -> {
-                GestureController.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME)
+                RivaController.getInstance()?.navigate(NavigationAction.HOME)
                 return
             }
             KeyEvent.KEYCODE_APP_SWITCH -> {
-                GestureController.performGlobalAction(AccessibilityService.GLOBAL_ACTION_RECENTS)
+                RivaController.getInstance()?.navigate(NavigationAction.RECENTS)
                 return
             }
             KeyEvent.KEYCODE_DEL -> {
@@ -190,13 +190,11 @@ class ScrcpyControlChannel : DataChannel.Observer {
                         return
                     }
                 }
-                service?.deleteText(1)
+                RivaController.getInstance()?.deleteText(1)
                 return
             }
             KeyEvent.KEYCODE_FORWARD_DEL -> {
-                // Forward delete
-                val service = DroidrunAccessibilityService.getInstance() ?: return
-                service.deleteText(1, forward = true)
+                RivaController.getInstance()?.deleteText(1, forward = true) ?: return
                 return
             }
             KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> {
@@ -260,20 +258,19 @@ class ScrcpyControlChannel : DataChannel.Observer {
     }
 
     private fun expandNotificationPanel() {
-        GestureController.performGlobalAction(AccessibilityService.GLOBAL_ACTION_NOTIFICATIONS)
+        RivaController.getInstance()?.navigate(NavigationAction.NOTIFICATIONS)
     }
 
     private fun expandSettingsPanel() {
-        GestureController.performGlobalAction(AccessibilityService.GLOBAL_ACTION_QUICK_SETTINGS)
+        RivaController.getInstance()?.navigate(NavigationAction.QUICK_SETTINGS)
     }
 
     private fun collapsePanels() {
-        GestureController.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)
+        RivaController.getInstance()?.navigate(NavigationAction.BACK)
     }
 
     private fun typeText(text: String) {
-        val service = DroidrunAccessibilityService.getInstance() ?: return
-        service.inputText(text, false)
+        RivaController.getInstance()?.typeText(text, clear = false)
     }
 
     private fun scaleCoordinates(x: Int, y: Int, videoW: Int, videoH: Int): Pair<Float, Float> {

@@ -2,98 +2,81 @@ package com.droidrun.portal.service
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.AccessibilityServiceInfo
+import android.accessibilityservice.GestureDescription
 import android.annotation.SuppressLint
+import android.graphics.Bitmap
 import android.graphics.Rect
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import android.util.Base64
+import android.util.DisplayMetrics
 import android.util.Log
+import android.view.Display
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
-import android.os.SystemClock
 import android.widget.Toast
 import com.droidrun.portal.R
-import com.droidrun.portal.model.ElementNode
-import com.droidrun.portal.model.PhoneState
-import com.droidrun.portal.api.ApiHandler
-import com.droidrun.portal.state.StateRepository
-import com.droidrun.portal.config.ConfigManager
-import com.droidrun.portal.input.DroidrunKeyboardIME
-import com.droidrun.portal.ui.overlay.OverlayManager
 import com.droidrun.portal.api.ActionDispatcher
-import com.droidrun.portal.server.SocketServer
+import com.droidrun.portal.api.ApiHandler
 import com.droidrun.portal.autoaccept.AutoAcceptGate
 import com.droidrun.portal.autoaccept.MediaProjectionAutoAccept
 import com.droidrun.portal.autoaccept.PackageInstallerAutoAccept
-import android.os.Handler
-import android.os.Looper
-import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.CompletableFuture
+import com.droidrun.portal.config.ConfigManager
 import com.droidrun.portal.events.EventHub
+import com.droidrun.portal.input.DroidrunKeyboardHostAdapter
+import com.droidrun.portal.input.DroidrunKeyboardIME
 import com.droidrun.portal.server.PortalWebSocketServer
 import com.droidrun.portal.server.ReverseConnectionService
+import com.droidrun.portal.server.SocketServer
+import com.droidrun.portal.state.StateRepository
+import com.riva.core.controller.RivaController
+import com.riva.core.controller.RivaControllerConfig
+import com.riva.core.controller.host.AccessibilityServiceBridge
+import java.io.ByteArrayOutputStream
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.Executors
 
 @SuppressLint("AccessibilityPolicy")
-class DroidrunAccessibilityService : AccessibilityService(), ConfigManager.ConfigChangeListener {
+class DroidrunAccessibilityService : AccessibilityService(),
+    AccessibilityServiceBridge,
+    ConfigManager.ConfigChangeListener {
 
     companion object {
         const val TAG = "DroidrunAccessibility"
         @Volatile
         private var instance: DroidrunAccessibilityService? = null
-        private const val MIN_ELEMENT_SIZE = 5
         private const val TOAST_DEBOUNCE_MS = 60_000L
         private const val AUTO_ACCEPT_FAILURE_TOAST_DEBOUNCE_MS = 10_000L
 
-        // Periodic update constants
-        private const val REFRESH_INTERVAL_MS = 250L // Update every 250ms
-        private const val MIN_FRAME_TIME_MS = 16L // Minimum time between frames (roughly 60 FPS)
-
         fun getInstance(): DroidrunAccessibilityService? = instance
-
-        fun calculateInputText(
-            currentText: String?,
-            hintText: String?,
-            newText: String,
-            clear: Boolean
-        ): String {
-            if (clear) return newText
-
-            val safeCurrentText = currentText.orEmpty()
-
-            // If the current text matches the hint text, treat it as empty.
-            if (hintText != null && safeCurrentText == hintText) return newText
-
-            return safeCurrentText + newText
-        }
     }
 
-    private lateinit var overlayManager: OverlayManager
     private val screenBounds = Rect()
     private lateinit var configManager: ConfigManager
     private val mainHandler = Handler(Looper.getMainLooper())
     private var lastWebSocketServerToastAtMs = 0L
     private var lastAutoAcceptFailureToastAtMs = 0L
 
+    // SDK Controller
+    private var controller: RivaController? = null
+
     // Servers
-    // TODO Make nullable
     private lateinit var actionDispatcher: ActionDispatcher
     private var socketServer: SocketServer? = null
     private var websocketServer: PortalWebSocketServer? = null
 
-    // Periodic update state
-    private var isInitialized = false
-    private val isProcessing = AtomicBoolean(false)
-    private var lastUpdateTime = 0L
-    private var currentPackageName: String = ""
-    private var currentActivityName: String = ""
-    private val visibleElements = mutableListOf<ElementNode>()
-    private lateinit var screenshotHelper: ScreenshotHelper
+    // Screenshot executor (used by bridge)
+    private val screenshotExecutor = Executors.newSingleThreadExecutor()
+
+    // App name cache for bridge
+    private val appNameCache = HashMap<String, String?>()
 
     override fun onCreate() {
         super.onCreate()
-        overlayManager = OverlayManager(this)
-        screenshotHelper = ScreenshotHelper(this, overlayManager, mainHandler)
         val windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
-        // TODO increase SDK version to 30
         val windowMetrics = windowManager.currentWindowMetrics
         val bounds = windowMetrics.bounds
         screenBounds.set(0, 0, bounds.width(), bounds.height())
@@ -105,8 +88,20 @@ class DroidrunAccessibilityService : AccessibilityService(), ConfigManager.Confi
         // Initialize Event System
         EventHub.init(configManager)
 
+        // Create RivaController
+        val controllerConfig = RivaControllerConfig(
+            overlayVisible = configManager.overlayVisible,
+            overlayOffsetY = configManager.overlayOffset,
+        )
+        controller = RivaController.create(
+            context = this,
+            bridge = this,
+            keyboard = DroidrunKeyboardHostAdapter(),
+            config = controllerConfig,
+        )
+
         // Initialize SocketServer with ApiHandler
-        val stateRepo = StateRepository(this)
+        val stateRepo = StateRepository(controller!!)
         val apiHandler = ApiHandler(
             stateRepo,
             { DroidrunKeyboardIME.getInstance() },
@@ -118,41 +113,31 @@ class DroidrunAccessibilityService : AccessibilityService(), ConfigManager.Confi
                     "unknown"
                 }
             },
-            this
+            this,
         )
 
         actionDispatcher = ActionDispatcher(apiHandler)
         socketServer = SocketServer(apiHandler, configManager, actionDispatcher)
-
-        isInitialized = true
     }
 
     override fun onServiceConnected() {
         super.onServiceConnected()
-        overlayManager.showOverlay()
         instance = this
 
         serviceInfo = AccessibilityServiceInfo().apply {
             eventTypes = AccessibilityEvent.TYPES_ALL_MASK
-
             packageNames = null
-
             feedbackType = AccessibilityServiceInfo.FEEDBACK_GENERIC
-
-            // Set flags for better access
             flags = AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS or
                     AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS or
                     AccessibilityServiceInfo.FLAG_REQUEST_TOUCH_EXPLORATION_MODE
-
-            // Enable screenshot capability (API 34+)
             if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                 flags = flags or AccessibilityServiceInfo.FLAG_REQUEST_2_FINGER_PASSTHROUGH
             }
         }
 
-        applyConfiguration()
-
-        startPeriodicUpdates()
+        // Start the controller (overlay + refresh loop)
+        controller?.start()
 
         startSocketServerIfEnabled()
         startWebSocketServerIfEnabled()
@@ -163,27 +148,12 @@ class DroidrunAccessibilityService : AccessibilityService(), ConfigManager.Confi
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         val eventPackage = event?.packageName?.toString() ?: ""
         val eventClassName = event?.className?.toString() ?: ""
+        val eventType = event?.eventType ?: 0
 
-        // Detect package changes
-        if (eventPackage.isNotEmpty() && eventPackage != currentPackageName && currentPackageName.isNotEmpty()) {
-            resetOverlayState()
-        }
+        // Forward to controller for package/activity tracking
+        controller?.onAccessibilityEvent(eventPackage, eventClassName, eventType)
 
-        if (eventPackage.isNotEmpty()) {
-            currentPackageName = eventPackage
-        }
-
-        // Capture activity name from TYPE_WINDOW_STATE_CHANGED events
-        // These events typically indicate navigation to a new activity/screen
-        if (event?.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
-            if (eventClassName.isNotEmpty() && !eventClassName.startsWith("android.")) {
-                // Filter out Android system dialogs and only keep app activities
-                currentActivityName = eventClassName
-                Log.d(TAG, "Activity changed: $currentActivityName")
-            }
-        }
-
-        // Auto-accept MediaProjection dialog (only when reverse connection is active and setting is enabled)
+        // Auto-accept MediaProjection dialog
         if (MediaProjectionAutoAccept.isMediaProjectionDialog(event, eventClassName) &&
             ReverseConnectionService.getInstance() != null &&
             configManager.screenShareAutoAcceptEnabled &&
@@ -202,6 +172,7 @@ class DroidrunAccessibilityService : AccessibilityService(), ConfigManager.Confi
             }
         }
 
+        // Auto-accept PackageInstaller dialog
         if (PackageInstallerAutoAccept.isInstallDialog(event, eventClassName) &&
             configManager.installAutoAcceptEnabled &&
             AutoAcceptGate.isInstallArmed()
@@ -215,435 +186,137 @@ class DroidrunAccessibilityService : AccessibilityService(), ConfigManager.Confi
                 }
             }
         }
-
-        // Trigger update on relevant events
-        when (event?.eventType) {
-            AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED,
-            AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED,
-            AccessibilityEvent.TYPE_VIEW_SCROLLED -> {
-                // Use a faster handling instead of clearing elements
-            }
-        }
     }
 
-    // Periodic update runnable
-    private val updateRunnable = object : Runnable {
-        override fun run() {
-            if (isInitialized && configManager.overlayVisible) {
-                val currentTime = System.currentTimeMillis()
-                val timeSinceLastUpdate = currentTime - lastUpdateTime
+    // ============================================================
+    // AccessibilityServiceBridge implementation
+    // ============================================================
 
-                if (timeSinceLastUpdate >= MIN_FRAME_TIME_MS) {
-                    refreshVisibleElements()
-                    lastUpdateTime = currentTime
-                }
-            }
-            mainHandler.postDelayed(this, REFRESH_INTERVAL_MS)
-        }
-    }
+    // getRootInActiveWindow(), dispatchGesture(), performGlobalAction() are inherited
+    // from AccessibilityService and automatically satisfy the bridge interface.
 
-    private fun startPeriodicUpdates() {
-        lastUpdateTime = System.currentTimeMillis()
-        mainHandler.postDelayed(updateRunnable, REFRESH_INTERVAL_MS)
-        Log.d(TAG, "Started periodic updates")
-    }
+    override fun findFocus(focusType: Int): AccessibilityNodeInfo? = super.findFocus(focusType)
 
-    private fun stopPeriodicUpdates() {
-        mainHandler.removeCallbacks(updateRunnable)
-        Log.d(TAG, "Stopped periodic updates")
-    }
-
-    private fun refreshVisibleElements() {
-        if (!isProcessing.compareAndSet(false, true)) {
-            return // Already processing
-        }
+    override fun takeScreenshot(): CompletableFuture<AccessibilityServiceBridge.ScreenshotData> {
+        val future = CompletableFuture<AccessibilityServiceBridge.ScreenshotData>()
 
         try {
-            if (currentPackageName.isEmpty()) {
-                overlayManager.clearElements()
-                overlayManager.refreshOverlay()
-                return
-            }
+            super.takeScreenshot(
+                Display.DEFAULT_DISPLAY,
+                screenshotExecutor,
+                object : TakeScreenshotCallback {
+                    override fun onSuccess(screenshotResult: ScreenshotResult) {
+                        try {
+                            val bitmap = Bitmap.wrapHardwareBuffer(
+                                screenshotResult.hardwareBuffer,
+                                screenshotResult.colorSpace,
+                            )
+                            if (bitmap == null) {
+                                screenshotResult.hardwareBuffer.close()
+                                future.complete(AccessibilityServiceBridge.ScreenshotData.Error("Failed to create bitmap"))
+                                return
+                            }
 
-            // Clear previous elements
-            clearElementList()
+                            val baos = ByteArrayOutputStream()
+                            bitmap.compress(Bitmap.CompressFormat.PNG, 100, baos)
+                            val base64 = Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
 
-            // Get fresh elements
-            val elements = getVisibleElementsInternal()
+                            bitmap.recycle()
+                            screenshotResult.hardwareBuffer.close()
+                            baos.close()
 
-            // Update overlay if visible
-            if (configManager.overlayVisible && elements.isNotEmpty()) {
-                overlayManager.clearElements()
-
-                elements.forEach { rootElement ->
-                    addElementAndChildrenToOverlay(rootElement, 0)
-                }
-
-                overlayManager.refreshOverlay()
-            }
-
-        } catch (e: Exception) {
-            Log.e(TAG, "Error refreshing visible elements: ${e.message}", e)
-        } finally {
-            isProcessing.set(false)
-        }
-    }
-
-    private fun applyAutoOffset() {
-        val autoOffset = overlayManager.calculateAutoOffset()
-        configManager.overlayOffset = autoOffset
-        overlayManager.setPositionOffsetY(autoOffset)
-    }
-
-    private fun resetOverlayState() {
-        try {
-            overlayManager.clearElements()
-            overlayManager.refreshOverlay()
-            clearElementList()
-            Log.d(TAG, "Reset overlay state for package change")
-        } catch (e: Exception) {
-            Log.e(TAG, "Error resetting overlay state: ${e.message}", e)
-        }
-    }
-
-    private fun clearElementList() {
-        for (element in visibleElements) {
-            try {
-                element.nodeInfo.recycle()
-            } catch (e: Exception) {
-                Log.e(TAG, "Error recycling node: ${e.message}")
-            }
-        }
-        visibleElements.clear()
-    }
-
-    private fun applyConfiguration() {
-        mainHandler.post {
-            try {
-                val config = configManager.getCurrentConfiguration()
-                if (config.overlayVisible) {
-                    overlayManager.showOverlay()
-                } else {
-                    overlayManager.hideOverlay()
-                }
-
-                // Apply offset: auto or manual
-                val offsetToApply = if (config.autoOffsetEnabled) {
-                    // Only calculate auto offset if it hasn't been calculated before
-                    if (!config.autoOffsetCalculated) {
-                        val autoOffset = overlayManager.calculateAutoOffset()
-                        // Save the calculated auto offset back to ConfigManager
-                        // so MainActivity can read the correct value
-                        configManager.overlayOffset = autoOffset
-                        // Mark that auto offset has been calculated
-                        configManager.autoOffsetCalculated = true
-                        Log.d(TAG, "Auto offset calculated for the first time: $autoOffset")
-                        autoOffset
-                    } else {
-                        // Use the previously calculated/saved offset
-                        val savedOffset = config.overlayOffset
-                        Log.d(TAG, "Using previously calculated auto offset: $savedOffset")
-                        savedOffset
+                            future.complete(AccessibilityServiceBridge.ScreenshotData.Success(base64))
+                        } catch (e: Exception) {
+                            Log.e(TAG, "Error processing screenshot", e)
+                            try { screenshotResult.hardwareBuffer.close() } catch (_: Exception) {}
+                            future.complete(AccessibilityServiceBridge.ScreenshotData.Error("Failed to process screenshot: ${e.message}"))
+                        }
                     }
-                } else {
-                    config.overlayOffset
-                }
 
-                overlayManager.setPositionOffsetY(offsetToApply)
+                    override fun onFailure(errorCode: Int) {
+                        val msg = when (errorCode) {
+                            ERROR_TAKE_SCREENSHOT_INTERNAL_ERROR -> "Internal error"
+                            ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT -> "Screenshot interval too short"
+                            ERROR_TAKE_SCREENSHOT_INVALID_DISPLAY -> "Invalid display"
+                            ERROR_TAKE_SCREENSHOT_NO_ACCESSIBILITY_ACCESS -> "No accessibility access"
+                            ERROR_TAKE_SCREENSHOT_SECURE_WINDOW -> "Secure window"
+                            else -> "Unknown error (code: $errorCode)"
+                        }
+                        future.complete(AccessibilityServiceBridge.ScreenshotData.Error("Screenshot failed: $msg"))
+                    }
+                },
+            )
+        } catch (e: Exception) {
+            future.complete(AccessibilityServiceBridge.ScreenshotData.Error("Failed to take screenshot: ${e.message}"))
+        }
+
+        return future
+    }
+
+    override fun getWindows(): List<AccessibilityWindowInfo> = super.getWindows() ?: emptyList()
+
+    override fun getScreenBounds(): Rect = Rect(screenBounds)
+
+    override fun getDisplayMetrics(): DisplayMetrics = resources.displayMetrics
+
+    override fun getAppName(packageName: String): String? {
+        return appNameCache.getOrPut(packageName) {
+            try {
+                val pm = getPackageManager()
+                val appInfo = pm.getApplicationInfo(packageName, 0)
+                pm.getApplicationLabel(appInfo).toString()
             } catch (e: Exception) {
-                Log.e(TAG, "Error applying configuration: ${e.message}", e)
+                Log.e(TAG, "Error getting app name for $packageName: ${e.message}")
+                null
             }
         }
     }
 
-    // Public methods for MainActivity to call directly
+    // ============================================================
+    // Public accessors for app module
+    // ============================================================
+
+    fun getController(): RivaController? = controller
+
+    fun getActionDispatcher(): ActionDispatcher = actionDispatcher
+
     fun setOverlayVisible(visible: Boolean): Boolean {
-        return try {
-            configManager.overlayVisible = visible
-
-            mainHandler.post {
-                if (visible) {
-                    overlayManager.showOverlay()
-                    // Trigger immediate refresh when showing overlay
-                    refreshVisibleElements()
-                } else {
-                    overlayManager.hideOverlay()
-                }
-            }
-
-            Log.d(TAG, "Overlay visibility set to: $visible")
-            true
-        } catch (e: Exception) {
-            Log.e(TAG, "Error setting overlay visibility: ${e.message}", e)
-            false
-        }
+        configManager.overlayVisible = visible
+        controller?.setOverlayVisible(visible)
+        return true
     }
 
     fun isOverlayVisible(): Boolean = configManager.overlayVisible
 
     fun setOverlayOffset(offset: Int): Boolean {
-        return try {
-            configManager.overlayOffset = offset
-
-            mainHandler.post {
-                overlayManager.setPositionOffsetY(offset)
-            }
-
-            Log.d(TAG, "Overlay offset set to: $offset")
-            true
-        } catch (e: Exception) {
-            Log.e(TAG, "Error setting overlay offset: ${e.message}", e)
-            false
-        }
+        configManager.overlayOffset = offset
+        controller?.setOverlayOffsetY(offset)
+        return true
     }
 
     fun getOverlayOffset(): Int = configManager.overlayOffset
 
-    fun getCurrentAppliedOffset(): Int = overlayManager.getPositionOffsetY()
+    fun getCurrentAppliedOffset(): Int = controller?.getOverlayOffsetY() ?: 0
 
-    fun getScreenBounds(): Rect = screenBounds
+    fun getScreenBoundsRect(): Rect = screenBounds
 
-    fun getActionDispatcher(): ActionDispatcher = actionDispatcher
+    // ============================================================
+    // Socket server management
+    // ============================================================
 
-    fun setAutoOffsetEnabled(enabled: Boolean): Boolean {
-        return try {
-            if (!enabled) {
-                // When disabling auto-offset, save the current applied offset
-                // as the manual offset so it persists across restarts
-                configManager.overlayOffset = overlayManager.getPositionOffsetY()
-                // Reset the calculated flag so it will recalculate if re-enabled
-                configManager.autoOffsetCalculated = false
-            } else {
-                // When enabling, reset the calculated flag to trigger recalculation
-                configManager.autoOffsetCalculated = false
-            }
-
-            configManager.autoOffsetEnabled = enabled
-
-            // Only recalculate when enabling auto-offset
-            if (enabled) {
-                mainHandler.post {
-                    val autoOffset = overlayManager.calculateAutoOffset()
-                    // Save the calculated auto offset back to ConfigManager
-                    // so MainActivity can read the correct value
-                    configManager.overlayOffset = autoOffset
-                    // Mark that auto offset has been calculated
-                    configManager.autoOffsetCalculated = true
-                    overlayManager.setPositionOffsetY(autoOffset)
-                    Log.d(TAG, "Auto offset recalculated: $autoOffset")
-                }
-            }
-
-            true
-        } catch (e: Exception) {
-            Log.e(TAG, "Error setting auto offset: ${e.message}", e)
-            false
-        }
-    }
-
-    fun isAutoOffsetEnabled(): Boolean = configManager.autoOffsetEnabled
-
-    fun getVisibleElements(): List<ElementNode> {
-        return getVisibleElementsInternal()
-    }
-
-    private fun getVisibleElementsInternal(): MutableList<ElementNode> {
-        val elements = mutableListOf<ElementNode>()
-        val indexCounter = IndexCounter(1)
-
-        val rootNode = rootInActiveWindow ?: return elements
-        try {
-            val rootElement = findAllVisibleElements(rootNode, 0, null, indexCounter)
-            rootElement?.let {
-                collectRootElements(it, elements)
-            }
-        } finally {
-            rootNode.recycle()
-        }
-
-        synchronized(visibleElements) {
-            clearElementList()
-            visibleElements.addAll(elements)
-        }
-
-        return elements
-    }
-
-    private fun collectRootElements(element: ElementNode, rootElements: MutableList<ElementNode>) {
-        rootElements.add(element)
-    }
-
-    private fun findAllVisibleElements(
-        node: AccessibilityNodeInfo,
-        windowLayer: Int,
-        parent: ElementNode?,
-        indexCounter: IndexCounter
-    ): ElementNode? {
-        try {
-
-            val rect = Rect()
-            node.getBoundsInScreen(rect)
-
-            val isInScreen = Rect.intersects(rect, screenBounds)
-            val hasSize = rect.width() > MIN_ELEMENT_SIZE && rect.height() > MIN_ELEMENT_SIZE
-
-            var currentElement: ElementNode? = null
-
-            if (isInScreen && hasSize) {
-                val text = node.text?.toString() ?: ""
-                val contentDesc = node.contentDescription?.toString() ?: ""
-                val className = node.className?.toString() ?: ""
-                val viewId = node.viewIdResourceName ?: ""
-
-                val displayText = when {
-                    text.isNotEmpty() -> text
-                    contentDesc.isNotEmpty() -> contentDesc
-                    viewId.isNotEmpty() -> viewId.substringAfterLast('/')
-                    else -> className.substringAfterLast('.')
-                }
-
-                val elementType = when {
-                    node.isClickable -> "Clickable"
-                    node.isCheckable -> "Checkable"
-                    node.isEditable -> "Input"
-                    text.isNotEmpty() -> "Text"
-                    node.isScrollable -> "Container"
-                    else -> "View"
-                }
-
-                val id = ElementNode.createId(rect, className.substringAfterLast('.'), displayText)
-
-                currentElement = ElementNode(
-                    AccessibilityNodeInfo(node),
-                    Rect(rect),
-                    displayText,
-                    className.substringAfterLast('.'),
-                    windowLayer,
-                    System.currentTimeMillis(),
-                    id
-                )
-
-                // Assign unique index
-                currentElement.overlayIndex = indexCounter.getNext()
-
-                // Set parent-child relationship
-                parent?.addChild(currentElement)
-            }
-
-            // Recursively process children
-            for (i in 0 until node.childCount) {
-                val childNode = node.getChild(i) ?: continue
-                try {
-                    findAllVisibleElements(childNode, windowLayer, currentElement, indexCounter)
-                } finally {
-                    childNode.recycle()
-                }
-            }
-
-            return currentElement
-
-        } catch (e: Exception) {
-            Log.e(TAG, "Error in findAllVisibleElements: ${e.message}", e)
-            return null
-        }
-    }
-
-    fun getPhoneState(): PhoneState {
-        val focusedNode = findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: findFocus(
-            AccessibilityNodeInfo.FOCUS_ACCESSIBILITY
-        )
-        val isEditable = focusedNode?.isEditable ?: false
-        val keyboardVisible = detectKeyboardVisibility()
-        val currentPackage = rootInActiveWindow?.packageName?.toString()
-        val appName = getAppName(currentPackage)
-
-        return PhoneState(
-            focusedNode,
-            keyboardVisible,
-            currentPackage,
-            appName,
-            isEditable,
-            currentActivityName,
-        )
-    }
-
-    private fun detectKeyboardVisibility(): Boolean {
-        try {
-            val windows = windows
-            if (windows != null) {
-                val hasInputMethodWindow =
-                    windows.any { window -> window.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD }
-                windows.forEach { it.recycle() }
-                return hasInputMethodWindow
-            } else {
-                return false
-            }
-        } catch (e: Exception) {
-            return false
-        }
-    }
-
-    private fun getAppName(packageName: String?): String? {
-        return try {
-            if (packageName == null) return null
-
-            val packageManager = packageManager
-            val applicationInfo = packageManager.getApplicationInfo(packageName, 0)
-            packageManager.getApplicationLabel(applicationInfo).toString()
-        } catch (e: Exception) {
-            Log.e(TAG, "Error getting app name for package $packageName: ${e.message}")
-            null
-        }
-    }
-
-    // Helper class to maintain global index counter
-    private class IndexCounter(private var current: Int = 1) {
-        fun getNext(): Int = current++
-    }
-
-    fun getDeviceContext(): org.json.JSONObject {
-        return org.json.JSONObject().apply {
-            // Screen dimensions
-            put("screen_bounds", org.json.JSONObject().apply {
-                put("width", screenBounds.width())
-                put("height", screenBounds.height())
-            })
-
-            // Filtering parameters
-            put("filtering_params", org.json.JSONObject().apply {
-                put("min_element_size", MIN_ELEMENT_SIZE)
-                put("overlay_offset", getOverlayOffset())
-            })
-
-            // Display metrics
-            val metrics = resources.displayMetrics
-            put("display_metrics", org.json.JSONObject().apply {
-                put("density", metrics.density)
-                put("densityDpi", metrics.densityDpi)
-                put("scaledDensity", metrics.scaledDensity)
-                put("widthPixels", metrics.widthPixels)
-                put("heightPixels", metrics.heightPixels)
-            })
-        }
-    }
-
-    // Socket server management methods
     private fun startSocketServerIfEnabled() {
-        if (configManager.socketServerEnabled) {
-            startSocketServer()
-        }
+        if (configManager.socketServerEnabled) startSocketServer()
     }
 
     private fun startSocketServer() {
         socketServer?.let { server ->
             if (!server.isRunning()) {
-                val port = configManager.socketServerPort
-                val success = server.start(port)
-                if (success) {
-                    Log.i(TAG, "Socket server started on port $port")
-                } else {
-                    Log.e(TAG, "Failed to start socket server on port $port")
-                }
+                Thread {
+                    val port = configManager.socketServerPort
+                    val success = server.start(port)
+                    if (success) Log.i(TAG, "Socket server started on port $port")
+                    else Log.e(TAG, "Failed to start socket server on port $port")
+                }.start()
             }
         }
     }
@@ -657,120 +330,9 @@ class DroidrunAccessibilityService : AccessibilityService(), ConfigManager.Confi
         }
     }
 
-    fun inputText(text: String, clear: Boolean): Boolean {
-        val root = rootInActiveWindow ?: return false
-
-        // Strategy 1: Find focused input directly
-        var targetNode = findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
-
-        // Strategy 2: If no focus, try to find editable node in the tree
-        if (targetNode == null) {
-            // Simple DFS search for first editable node
-            // Use a helper function
-            targetNode = findEditableNode(root)
-        }
-
-        if (targetNode == null) return false
-
-        try {
-            // Logic to support both Replace (clear=true) and Append (clear=false).
-
-            // Delegate logic to pure function for testability
-            val currentText = targetNode.text?.toString()
-            val hintText = targetNode.hintText?.toString()
-            val finalText = calculateInputText(currentText, hintText, text, clear)
-
-            // Note: ACTION_SET_TEXT always replaces existing content with the argument.
-            // So for clear=true, we just set 'text'.
-            // For clear=false, we set 'oldText + text'.
-
-            val arguments = android.os.Bundle()
-            arguments.putCharSequence(
-                AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,
-                finalText
-            )
-            return targetNode.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, arguments)
-        } catch (e: Exception) {
-            Log.e(TAG, "Error setting text via accessibility: ${e.message}")
-            return false
-        } finally {
-            // Don't recycle targetNode if it's root (unlikely for focus) but standard practice
-            // findFocus returns a node that MUST be recycled.
-            // rootInActiveWindow returns a node that MUST be recycled. 
-            // We should handle recycling carefully.
-            try {
-                if (targetNode != root) targetNode.recycle()
-                root.recycle()
-            } catch (e: Exception) {
-            }
-        }
-    }
-
-    fun deleteText(count: Int, forward: Boolean = false): Boolean {
-        val root = rootInActiveWindow ?: return false
-
-        var targetNode = findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
-        if (targetNode == null) {
-            targetNode = findEditableNode(root)
-        }
-
-        if (targetNode == null) return false
-
-        try {
-            val currentText = targetNode.text?.toString() ?: return false
-            val hintText = targetNode.hintText?.toString()
-
-            // If current text matches hint, treat as empty
-            if (hintText != null && currentText == hintText) return false
-            if (currentText.isEmpty()) return false
-
-            val newText = if (forward) {
-                // Forward delete: remove characters from the start (not typical, but supported)
-                if (count >= currentText.length) "" else currentText.substring(count)
-            } else {
-                // Backspace: remove characters from the end
-                if (count >= currentText.length) "" else currentText.dropLast(count)
-            }
-
-            val arguments = android.os.Bundle()
-            arguments.putCharSequence(
-                AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,
-                newText
-            )
-            return targetNode.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, arguments)
-        } catch (e: Exception) {
-            Log.e(TAG, "Error deleting text via accessibility: ${e.message}")
-            return false
-        } finally {
-            try {
-                if (targetNode != root) targetNode.recycle()
-                root.recycle()
-            } catch (e: Exception) {
-            }
-        }
-    }
-
-    private fun findEditableNode(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {
-        if (node.isEditable) return node
-        for (i in 0 until node.childCount) {
-            val child = node.getChild(i) ?: continue
-            val found = findEditableNode(child)
-            if (found != null) {
-                if (found != child) child.recycle() // Recycle intermediate if not the one
-                return found
-            }
-            child.recycle()
-        }
-        return null
-    }
-
     fun getSocketServerStatus(): String {
         return socketServer?.let { server ->
-            if (server.isRunning()) {
-                "Running on port ${server.getPort()}"
-            } else {
-                "Stopped"
-            }
+            if (server.isRunning()) "Running on port ${server.getPort()}" else "Stopped"
         } ?: "Not initialized"
     }
 
@@ -779,11 +341,29 @@ class DroidrunAccessibilityService : AccessibilityService(), ConfigManager.Confi
         return "adb forward tcp:$port tcp:$port"
     }
 
-    // WebSocket Management
-    private fun startWebSocketServerIfEnabled() {
-        if (configManager.websocketEnabled) {
-            startWebSocketServer()
+    fun updateSocketServerPort(port: Int): Boolean {
+        if (port !in 1..65535) return false
+        val server = socketServer ?: return false
+        if (server.getPort() == port && server.isRunning()) return true
+
+        val oldPort = server.getPort()
+        val wasRunning = server.isRunning()
+        if (wasRunning) server.stop()
+
+        val success = server.start(port)
+        if (success) {
+            configManager.socketServerPort = port
+            return true
+        } else {
+            if (wasRunning) server.start(oldPort)
+            return false
         }
+    }
+
+    // WebSocket management
+
+    private fun startWebSocketServerIfEnabled() {
+        if (configManager.websocketEnabled) startWebSocketServer()
     }
 
     private fun startWebSocketServer() {
@@ -791,49 +371,19 @@ class DroidrunAccessibilityService : AccessibilityService(), ConfigManager.Confi
             if (websocketServer == null) {
                 val port = configManager.websocketPort
                 websocketServer = PortalWebSocketServer(
-                    port,
-                    actionDispatcher,
-                    configManager,
-                ) {
-                    showWebSocketServerStartedToastIfEnoughTimeIsPassed(port)
-                }
-                websocketServer?.start()
-                Log.i(TAG, "WebSocket server started on port $port")
+                    port, actionDispatcher, configManager,
+                ) { showWebSocketServerStartedToastIfEnoughTimeIsPassed(port) }
+                Thread {
+                    try {
+                        websocketServer?.start()
+                        Log.i(TAG, "WebSocket server started on port $port")
+                    } catch (e: Exception) {
+                        Log.e(TAG, "Failed to start WebSocket server", e)
+                    }
+                }.start()
             }
         } catch (e: Exception) {
             Log.e(TAG, "Failed to start WebSocket server", e)
-        }
-    }
-
-    private fun showWebSocketServerStartedToastIfEnoughTimeIsPassed(port: Int) {
-        val now = SystemClock.elapsedRealtime()
-        if (lastWebSocketServerToastAtMs == 0L ||
-            now - lastWebSocketServerToastAtMs >= TOAST_DEBOUNCE_MS
-        ) {
-            lastWebSocketServerToastAtMs = now
-            mainHandler.post {
-                Toast.makeText(
-                    this@DroidrunAccessibilityService,
-                    getString(R.string.websocket_server_started, port),
-                    Toast.LENGTH_SHORT,
-                ).show()
-            }
-        }
-    }
-
-    private fun showAutoAcceptFailedToastIfEnoughTimeIsPassed() {
-        val now = SystemClock.elapsedRealtime()
-        if (lastAutoAcceptFailureToastAtMs == 0L ||
-            now - lastAutoAcceptFailureToastAtMs >= AUTO_ACCEPT_FAILURE_TOAST_DEBOUNCE_MS
-        ) {
-            lastAutoAcceptFailureToastAtMs = now
-            mainHandler.post {
-                Toast.makeText(
-                    this@DroidrunAccessibilityService,
-                    getString(R.string.media_projection_auto_accept_failed),
-                    Toast.LENGTH_LONG,
-                ).show()
-            }
         }
     }
 
@@ -841,110 +391,68 @@ class DroidrunAccessibilityService : AccessibilityService(), ConfigManager.Confi
         try {
             websocketServer?.stopSafely()
             websocketServer = null
-            Log.i(TAG, "WebSocket server stopped")
         } catch (e: Exception) {
             Log.e(TAG, "Error stopping WebSocket server", e)
         }
     }
 
-    // ConfigManager.ConfigChangeListener implementation
-    override fun onOverlayVisibilityChanged(visible: Boolean) {
-        // Already handled in setOverlayVisible method
-    }
-
-    override fun onOverlayOffsetChanged(offset: Int) {
-        // Already handled in setOverlayOffset method
-    }
-
-    override fun onSocketServerEnabledChanged(enabled: Boolean) {
-        if (enabled) {
-            startSocketServer()
-        } else {
-            stopSocketServer()
+    private fun showWebSocketServerStartedToastIfEnoughTimeIsPassed(port: Int) {
+        val now = SystemClock.elapsedRealtime()
+        if (lastWebSocketServerToastAtMs == 0L || now - lastWebSocketServerToastAtMs >= TOAST_DEBOUNCE_MS) {
+            lastWebSocketServerToastAtMs = now
+            mainHandler.post {
+                Toast.makeText(this, getString(R.string.websocket_server_started, port), Toast.LENGTH_SHORT).show()
+            }
         }
     }
 
+    private fun showAutoAcceptFailedToastIfEnoughTimeIsPassed() {
+        val now = SystemClock.elapsedRealtime()
+        if (lastAutoAcceptFailureToastAtMs == 0L || now - lastAutoAcceptFailureToastAtMs >= AUTO_ACCEPT_FAILURE_TOAST_DEBOUNCE_MS) {
+            lastAutoAcceptFailureToastAtMs = now
+            mainHandler.post {
+                Toast.makeText(this, getString(R.string.media_projection_auto_accept_failed), Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    // ============================================================
+    // ConfigManager.ConfigChangeListener
+    // ============================================================
+
+    override fun onOverlayVisibilityChanged(visible: Boolean) {}
+    override fun onOverlayOffsetChanged(offset: Int) {}
+
+    override fun onSocketServerEnabledChanged(enabled: Boolean) {
+        if (enabled) startSocketServer() else stopSocketServer()
+    }
+
     override fun onSocketServerPortChanged(port: Int) {
-        // Restart server with new port if enabled
         socketServer?.let { server ->
             val wasRunning = server.isRunning()
-            if (wasRunning) {
-                server.stop()
-            }
-
-            // Start server on new port if it was running or if socket server is enabled
+            if (wasRunning) server.stop()
             if (wasRunning || configManager.socketServerEnabled) {
-                val success = server.start(port)
-                if (success) {
-                    Log.i(TAG, "Socket server started on new port $port")
-                } else {
-                    Log.e(TAG, "Failed to start socket server on new port $port")
-                }
+                server.start(port)
             }
         }
     }
 
     override fun onWebSocketEnabledChanged(enabled: Boolean) {
-        if (enabled) {
-            startWebSocketServer()
-        } else {
-            stopWebSocketServer()
-        }
+        if (enabled) startWebSocketServer() else stopWebSocketServer()
     }
 
     override fun onWebSocketPortChanged(port: Int) {
         stopWebSocketServer()
-        if (configManager.websocketEnabled) {
-            startWebSocketServer()
-        }
+        if (configManager.websocketEnabled) startWebSocketServer()
     }
 
-    fun updateSocketServerPort(port: Int): Boolean {
-        if (port !in 1..65535) {
-            Log.e(TAG, "Invalid port: $port")
-            return false
-        }
-
-        val server = socketServer ?: return false
-
-        // If port hasn't changed, just return true
-        if (server.getPort() == port && server.isRunning()) {
-            return true
-        }
-
-        val oldPort = server.getPort()
-        val wasRunning = server.isRunning()
-
-        // Stop current server
-        if (wasRunning) server.stop()
-
-
-        // Try to start on new port
-        val success = server.start(port)
-
-        if (success) {
-            // Update config without triggering listener notification loop
-            // We use the property setter which persists but doesn't notify listeners
-            configManager.socketServerPort = port
-            Log.i(TAG, "Successfully updated socket server port to $port")
-            return true
-        } else {
-            Log.e(TAG, "Failed to bind to new port $port, reverting to $oldPort")
-            // Revert to old port if it was running
-            if (wasRunning) {
-                server.start(oldPort)
-            }
-            return false
-        }
-    }
-
-    // Screenshot functionality
-    fun takeScreenshotBase64(hideOverlay: Boolean = true): CompletableFuture<String> =
-        screenshotHelper.takeScreenshotBase64(hideOverlay)
+    // ============================================================
+    // Lifecycle
+    // ============================================================
 
     override fun onInterrupt() {
         Log.d(TAG, "Accessibility service interrupted")
-        stopPeriodicUpdates()
+        controller?.shutdown()
         stopSocketServer()
         stopWebSocketServer()
         configManager.removeListener(this)
@@ -953,27 +461,12 @@ class DroidrunAccessibilityService : AccessibilityService(), ConfigManager.Confi
 
     override fun onDestroy() {
         super.onDestroy()
-        stopPeriodicUpdates()
+        controller?.shutdown()
         stopSocketServer()
         stopWebSocketServer()
-
-        clearElementList()
         configManager.removeListener(this)
-        screenshotHelper.shutdown()
+        screenshotExecutor.shutdownNow()
         instance = null
         Log.d(TAG, "Accessibility service destroyed")
-    }
-
-    private fun addElementAndChildrenToOverlay(element: ElementNode, depth: Int) {
-        overlayManager.addElement(
-            text = element.text,
-            rect = element.rect,
-            type = element.className,
-            index = element.overlayIndex
-        )
-
-        for (child in element.children) {
-            addElementAndChildrenToOverlay(child, depth + 1)
-        }
     }
 }

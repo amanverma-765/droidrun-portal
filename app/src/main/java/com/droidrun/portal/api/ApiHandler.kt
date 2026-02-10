@@ -12,10 +12,11 @@ import android.view.KeyEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.content.Context
 import com.droidrun.portal.input.DroidrunKeyboardIME
-import com.droidrun.portal.util.JsonBuilders
 import com.droidrun.portal.state.StateRepository
-import com.droidrun.portal.input.GestureController
 import com.droidrun.portal.service.DroidrunAccessibilityService
+import com.riva.core.controller.RivaController
+import com.riva.core.controller.screenshot.ScreenshotResult
+import com.riva.core.controller.util.JsonBuilders
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.InputStream
@@ -33,7 +34,7 @@ class ApiHandler(
         private const val ENABLE_UI_STOP_FALLBACK = true
     }
 
-    val forceStopAutomation = ForceStopAutomation(stateRepo, context)
+    val forceStopAutomation = ForceStopAutomation(context)
     val installManager = InstallManager(getPackageManager, stateRepo, context)
     val streamApi = StreamApiHandler(context)
 
@@ -42,25 +43,25 @@ class ApiHandler(
 
     fun getTree(): ApiResponse {
         val elements = stateRepo.getVisibleElements()
-        val json = elements.map { JsonBuilders.elementNodeToJson(it) }
+        val json = elements.map { JsonBuilders.uiElementToJson(it) }
         return ApiResponse.RawArray(JSONArray(json))
     }
 
     fun getTreeFull(filter: Boolean): ApiResponse {
         val tree = stateRepo.getFullTree(filter)
             ?: return ApiResponse.Error("No active window or root filtered out")
-        return ApiResponse.Success(tree.toString())
+        return ApiResponse.RawObject(tree)
     }
 
     fun getPhoneState(): ApiResponse {
-        val state = stateRepo.getPhoneState()
-        return ApiResponse.RawObject(JsonBuilders.phoneStateToJson(state))
+        val state = stateRepo.getDeviceState()
+        return ApiResponse.RawObject(JsonBuilders.deviceStateToJson(state))
     }
 
     fun getState(): ApiResponse {
         val elements = stateRepo.getVisibleElements()
-        val treeJson = elements.map { JsonBuilders.elementNodeToJson(it) }
-        val phoneStateJson = JsonBuilders.phoneStateToJson(stateRepo.getPhoneState())
+        val treeJson = elements.map { JsonBuilders.uiElementToJson(it) }
+        val phoneStateJson = JsonBuilders.deviceStateToJson(stateRepo.getDeviceState())
 
         val combined = JSONObject().apply {
             put("a11y_tree", JSONArray(treeJson))
@@ -72,7 +73,7 @@ class ApiHandler(
     fun getStateFull(filter: Boolean): ApiResponse {
         val tree = stateRepo.getFullTree(filter)
             ?: return ApiResponse.Error("No active window or root filtered out")
-        val phoneStateJson = JsonBuilders.phoneStateToJson(stateRepo.getPhoneState())
+        val phoneStateJson = JsonBuilders.deviceStateToJson(stateRepo.getDeviceState())
         val deviceContext = stateRepo.getDeviceContext()
 
         val combined = JSONObject().apply {
@@ -84,7 +85,6 @@ class ApiHandler(
     }
 
     fun getVersion() = ApiResponse.Success(appVersionProvider())
-
 
     fun getPackages(): ApiResponse {
         Log.d(TAG, "getPackages called")
@@ -103,8 +103,6 @@ class ApiHandler(
                     pm.queryIntentActivities(mainIntent, 0)
                 }
 
-            Log.d("ApiHandler", "Found ${resolvedApps.size} raw resolved apps")
-
             val arr = JSONArray()
 
             for (resolveInfo in resolvedApps) {
@@ -112,21 +110,12 @@ class ApiHandler(
                     val pkgInfo = try {
                         pm.getPackageInfo(resolveInfo.activityInfo.packageName, 0)
                     } catch (e: PackageManager.NameNotFoundException) {
-                        Log.w(
-                            "ApiHandler",
-                            "Package not found: ${resolveInfo.activityInfo.packageName}",
-                        )
                         continue
                     }
 
                     val label = try {
                         resolveInfo.loadLabel(pm).toString()
                     } catch (e: Exception) {
-                        Log.w(
-                            "ApiHandler",
-                            "Label load failed for ${pkgInfo.packageName}: ${e.message}",
-                        )
-                        // Fallback to package name if label load fails (Samsung resource error with ARzone or something)
                         pkgInfo.packageName
                     }
 
@@ -136,28 +125,20 @@ class ApiHandler(
                     obj.put("packageName", pkgInfo.packageName)
                     obj.put("label", label)
                     obj.put("versionName", pkgInfo.versionName ?: JSONObject.NULL)
-
-                    val versionCode = pkgInfo.longVersionCode
-                    obj.put("versionCode", versionCode)
+                    obj.put("versionCode", pkgInfo.longVersionCode)
 
                     val isSystem = (appInfo.flags and ApplicationInfo.FLAG_SYSTEM) != 0
                     obj.put("isSystemApp", isSystem)
 
                     arr.put(obj)
                 } catch (e: Exception) {
-                    Log.w(
-                        "ApiHandler",
-                        "Skipping package ${resolveInfo.activityInfo.packageName}: ${e.message}",
-                    )
+                    Log.w(TAG, "Skipping package ${resolveInfo.activityInfo.packageName}: ${e.message}")
                 }
             }
 
-            Log.d("ApiHandler", "Returning ${arr.length()} packages")
-
             ApiResponse.RawArray(arr)
-
         } catch (e: Exception) {
-            Log.e("ApiHandler", "getPackages failed", e)
+            Log.e(TAG, "getPackages failed", e)
             ApiResponse.Error("Failed to enumerate launchable apps: ${e.message}")
         }
     }
@@ -171,16 +152,14 @@ class ApiHandler(
             }
         }
 
-        // Fallback to accessibility services if IME is not active or failed
         try {
             val textBytes = android.util.Base64.decode(base64Text, android.util.Base64.DEFAULT)
             val text = String(textBytes, java.nio.charset.StandardCharsets.UTF_8)
 
             if (stateRepo.inputText(text, clear))
                 return ApiResponse.Success("input done via Accessibility (clear=$clear)")
-
         } catch (e: Exception) {
-            Log.e("ApiHandler", "Accessibility input fallback failed: ${e.message}")
+            Log.e(TAG, "Accessibility input fallback failed: ${e.message}")
         }
 
         return ApiResponse.Error("input failed (IME not active and Accessibility fallback failed)")
@@ -193,7 +172,6 @@ class ApiHandler(
             if (ime.clearText()) {
                 return ApiResponse.Success("Text cleared via IME")
             }
-            Log.w(TAG, "IME clearText() failed, falling back to Accessibility")
         }
 
         return if (stateRepo.inputText("", clear = true)) {
@@ -203,10 +181,6 @@ class ApiHandler(
         }
     }
 
-    /**
-     * Helper to check if DroidrunKeyboardIME is both available and selected as the system default.
-     * Matches the pattern used in ScrcpyControlChannel.
-     */
     private fun isKeyboardImeActiveAndSelected(): Boolean {
         if (!DroidrunKeyboardIME.isAvailable()) return false
         val service = DroidrunAccessibilityService.getInstance() ?: return false
@@ -214,17 +188,15 @@ class ApiHandler(
     }
 
     fun keyboardKey(keyCode: Int): ApiResponse {
-        // System navigation keys - use global actions (no IME needed)
         when (keyCode) {
             KeyEvent.KEYCODE_BACK -> return performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)
             KeyEvent.KEYCODE_HOME -> return performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME)
             KeyEvent.KEYCODE_APP_SWITCH -> return performGlobalAction(AccessibilityService.GLOBAL_ACTION_RECENTS)
         }
 
-        // ENTER key: use ACTION_IME_ENTER first, then fallback to newline insertion
         if (keyCode == KeyEvent.KEYCODE_ENTER || keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER) {
-            val state = stateRepo.getPhoneState()
-            val focusedNode = state.focusedElement
+            val service = DroidrunAccessibilityService.getInstance()
+            val focusedNode = service?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
 
             try {
                 if (focusedNode != null) {
@@ -235,38 +207,19 @@ class ApiHandler(
             } catch (e: Exception) {
                 Log.w(TAG, "Accessibility enter failed", e)
             } finally {
-                try {
-                    focusedNode?.recycle()
-                } catch (_: Exception) {
-                }
+                try { focusedNode?.recycle() } catch (_: Exception) {}
             }
 
-            // Fallback: some multiline fields accept newline via ACTION_SET_TEXT
             return if (stateRepo.inputText("\n", clear = false))
                 ApiResponse.Success("Newline inserted via Accessibility")
             else
                 ApiResponse.Success("Enter handled (no focused element)")
         }
 
-        // DEL key: manipulate text via accessibility
         if (keyCode == KeyEvent.KEYCODE_DEL) {
-            val state = stateRepo.getPhoneState()
-            val focusedNode = state.focusedElement
-
-            val currentText: String?
-            val hintText: String?
-            try {
-                currentText = focusedNode?.text?.toString()
-                hintText = focusedNode?.hintText?.toString()
-            } catch (e: Exception) {
-                Log.w(TAG, "Failed to read focused text for delete", e)
-                return ApiResponse.Success("Delete handled (could not read focused text)")
-            } finally {
-                try {
-                    focusedNode?.recycle()
-                } catch (_: Exception) {
-                }
-            }
+            val state = stateRepo.getDeviceState()
+            val currentText = state.focusedText
+            val hintText = state.focusedHintText
 
             val effectiveText =
                 if (!hintText.isNullOrEmpty() && currentText == hintText) "" else currentText.orEmpty()
@@ -281,16 +234,13 @@ class ApiHandler(
                 ApiResponse.Success("Delete handled")
         }
 
-        // Forward DEL key: accessibility only
         if (keyCode == KeyEvent.KEYCODE_FORWARD_DEL) {
-            val service = DroidrunAccessibilityService.getInstance()
-                ?: return ApiResponse.Success("Forward delete handled (no service)")
-            service.deleteText(1, forward = true)
+            val controller = RivaController.getInstance()
+                ?: return ApiResponse.Success("Forward delete handled (no controller)")
+            controller.deleteText(1, forward = true)
             return ApiResponse.Success("Forward delete handled")
         }
 
-        // TAB key: try IME if available and selected, else use accessibility
-        // If nothing is focused, just succeed silently (noop)
         if (keyCode == KeyEvent.KEYCODE_TAB) {
             if (isKeyboardImeActiveAndSelected()) {
                 val keyboard = DroidrunKeyboardIME.getInstance()
@@ -298,12 +248,10 @@ class ApiHandler(
                     return ApiResponse.Success("Tab sent via IME")
                 }
             }
-            // Fallback to accessibility - if it fails (nothing focused), just succeed as noop
             stateRepo.inputText("\t", clear = false)
             return ApiResponse.Success("Tab handled")
         }
 
-        // For other keycodes: try IME first, then convert to unicode character
         if (isKeyboardImeActiveAndSelected()) {
             val keyboard = DroidrunKeyboardIME.getInstance()
             if (keyboard != null && keyboard.sendKeyEventDirect(keyCode)) {
@@ -311,7 +259,6 @@ class ApiHandler(
             }
         }
 
-        // Fallback: convert keycode to character using KeyEvent
         val keyEvent = KeyEvent(KeyEvent.ACTION_DOWN, keyCode)
         val unicodeChar = keyEvent.getUnicodeChar(0)
 
@@ -354,20 +301,11 @@ class ApiHandler(
     fun getScreenshot(hideOverlay: Boolean): ApiResponse {
         return try {
             val future = stateRepo.takeScreenshot(hideOverlay)
-            // Wait up to a fixed timeout
-            val result =
-                future.get(SCREENSHOT_TIMEOUT_SECONDS, java.util.concurrent.TimeUnit.SECONDS)
+            val result = future.get(SCREENSHOT_TIMEOUT_SECONDS, java.util.concurrent.TimeUnit.SECONDS)
 
-            if (result.startsWith("error:")) {
-                ApiResponse.Error(result.substring(7))
-            } else {
-                // Result is Base64 string from Service.
-                // decode it back to bytes to pass as Binary response.
-                // In future, Service should return bytes directly to avoid this encode/decode cycle.
-                // val bytes = android.util.Base64.decode(result, android.util.Base64.DEFAULT)
-
-                // use base64 encoding to be compatible with json rpc 1.0.
-                ApiResponse.Text(result)
+            when (result) {
+                is ScreenshotResult.Success -> ApiResponse.Text(result.base64Png)
+                is ScreenshotResult.Failure -> ApiResponse.Error(result.reason)
             }
         } catch (e: java.util.concurrent.TimeoutException) {
             ApiResponse.Error("Screenshot timeout - operation took too long")
@@ -376,9 +314,12 @@ class ApiHandler(
         }
     }
 
-    // New Gesture Actions
+    // Gesture Actions via RivaController
     fun performTap(x: Int, y: Int): ApiResponse {
-        return if (GestureController.tap(x, y)) {
+        val controller = RivaController.getInstance()
+            ?: return ApiResponse.Error("Controller not available")
+        val result = controller.tap(x, y)
+        return if (result.isSuccess) {
             ApiResponse.Success("Tap performed at ($x, $y)")
         } else {
             ApiResponse.Error("Failed to perform tap at ($x, $y)")
@@ -386,7 +327,10 @@ class ApiHandler(
     }
 
     fun performSwipe(startX: Int, startY: Int, endX: Int, endY: Int, duration: Int): ApiResponse {
-        return if (GestureController.swipe(startX, startY, endX, endY, duration)) {
+        val controller = RivaController.getInstance()
+            ?: return ApiResponse.Error("Controller not available")
+        val result = controller.swipe(startX, startY, endX, endY, duration)
+        return if (result.isSuccess) {
             ApiResponse.Success("Swipe performed")
         } else {
             ApiResponse.Error("Failed to perform swipe")
@@ -394,7 +338,9 @@ class ApiHandler(
     }
 
     fun performGlobalAction(action: Int): ApiResponse {
-        return if (GestureController.performGlobalAction(action)) {
+        val service = DroidrunAccessibilityService.getInstance()
+            ?: return ApiResponse.Error("Service not available")
+        return if (service.performGlobalAction(action)) {
             ApiResponse.Success("Global action $action performed")
         } else {
             ApiResponse.Error("Failed to perform global action $action")
@@ -410,7 +356,7 @@ class ApiHandler(
                 Intent().apply {
                     setClassName(
                         packageName,
-                        if (activityName.startsWith(".")) packageName + activityName else activityName
+                        if (activityName.startsWith(".")) packageName + activityName else activityName,
                     )
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 }
@@ -424,11 +370,6 @@ class ApiHandler(
                 service.startActivity(intent)
                 ApiResponse.Success("Started app $packageName")
             } else {
-                Log.e(
-                    "ApiHandler",
-                    "Could not create intent for $packageName - getLaunchIntentForPackage returned null. Trying fallback.",
-                )
-
                 try {
                     val fallbackIntent = Intent(Intent.ACTION_MAIN)
                     fallbackIntent.addCategory(Intent.CATEGORY_LAUNCHER)
@@ -442,12 +383,10 @@ class ApiHandler(
                         ApiResponse.Error("Could not create intent for $packageName")
                     }
                 } catch (e2: Exception) {
-                    Log.e("ApiHandler", "Fallback start failed", e2)
                     ApiResponse.Error("Could not create intent for $packageName")
                 }
             }
         } catch (e: Exception) {
-            Log.e("ApiHandler", "Error starting app", e)
             ApiResponse.Error("Error starting app: ${e.message}")
         }
     }
@@ -480,9 +419,10 @@ class ApiHandler(
             return ApiResponse.Error("Missing permission: KILL_BACKGROUND_PROCESSES")
         }
 
-        val phoneState = stateRepo.getPhoneState()
-        if (phoneState.packageName == packageName) {
-            GestureController.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME)
+        val state = stateRepo.getDeviceState()
+        if (state.foregroundPackage == packageName) {
+            val service = DroidrunAccessibilityService.getInstance()
+            service?.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME)
         }
 
         var killError: String? = null
@@ -516,7 +456,7 @@ class ApiHandler(
         return if (overallSuccess) {
             ApiResponse.RawObject(resultJson)
         } else {
-            ApiResponse.RawObject(resultJson)
+            ApiResponse.Error(resultJson.toString())
         }
     }
 
@@ -530,7 +470,6 @@ class ApiHandler(
             val appInfo = pm.getApplicationInfo(packageName, 0)
             pm.getApplicationLabel(appInfo).toString()
         } catch (e: Exception) {
-            Log.w(TAG, "Failed to get app label for $packageName: ${e.message}")
             null
         }
     }
@@ -547,14 +486,10 @@ class ApiHandler(
 
     // Delegation to StreamApiHandler
     fun startStream(params: JSONObject): ApiResponse = streamApi.startStream(params)
-
     fun stopStream(graceful: Boolean = false): ApiResponse = streamApi.stopStream(graceful)
-
     fun handleWebRtcAnswer(sdp: String): ApiResponse = streamApi.handleWebRtcAnswer(sdp)
-
     fun handleWebRtcIce(candidateSdp: String, sdpMid: String, sdpMLineIndex: Int): ApiResponse =
         streamApi.handleWebRtcIce(candidateSdp, sdpMid, sdpMLineIndex)
-
     fun handleWebRtcOffer(sdp: String, sessionId: String): ApiResponse =
         streamApi.handleWebRtcOffer(sdp, sessionId)
 }
