@@ -6,6 +6,7 @@ import android.os.Build
 import android.telephony.TelephonyManager
 import androidx.core.content.edit
 import com.droidrun.portal.events.model.EventType
+import java.util.concurrent.CopyOnWriteArraySet
 
 /**
  * Centralized configuration manager for Droidrun Portal
@@ -35,6 +36,7 @@ class ConfigManager private constructor(private val context: Context) {
         private const val PREFIX_EVENT_ENABLED = "event_enabled_"
         private const val KEY_AUTH_TOKEN = "auth_token"
         private const val KEY_DEVICE_ID = "device_id"
+        private const val KEY_SCREEN_SHARE_AUTO_ACCEPT_ENABLED = "screen_share_auto_accept_enabled"
         private const val DEVICE_ID_PLACEHOLDER = "{deviceId}"
 
         private const val DEFAULT_OFFSET = 0
@@ -234,9 +236,9 @@ class ConfigManager private constructor(private val context: Context) {
     var reverseConnectionEnabled: Boolean = false
 
     var screenShareAutoAcceptEnabled: Boolean
-        get() = sharedPrefs.getBoolean("screen_share_auto_accept_enabled", true)
+        get() = sharedPrefs.getBoolean(KEY_SCREEN_SHARE_AUTO_ACCEPT_ENABLED, true)
         set(value) {
-            sharedPrefs.edit { putBoolean("screen_share_auto_accept_enabled", value) }
+            sharedPrefs.edit { putBoolean(KEY_SCREEN_SHARE_AUTO_ACCEPT_ENABLED, value) }
         }
 
     var installAutoAcceptEnabled: Boolean
@@ -259,9 +261,9 @@ class ConfigManager private constructor(private val context: Context) {
         fun onProductionModeChanged(enabled: Boolean) {}
     }
 
-    private val listeners = mutableSetOf<ConfigChangeListener>()
+    private val listeners = CopyOnWriteArraySet<ConfigChangeListener>()
 
-    fun capitalize(str: String): String {
+    private fun capitalize(str: String): String {
         return str.replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
     }
 

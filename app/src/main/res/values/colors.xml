@@ -59,6 +59,7 @@
 
     <!-- Border and stroke colors -->
     <color name="stroke_gray">#555555</color>
+    <color name="divider_color">#2C302E</color>
 
     <!-- HTTP method colors -->
     <color name="http_get">#4CAF50</color>

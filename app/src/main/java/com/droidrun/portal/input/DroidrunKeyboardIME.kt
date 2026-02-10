@@ -10,9 +10,10 @@ import android.view.View
 import android.view.inputmethod.ExtractedTextRequest
 
 class DroidrunKeyboardIME : InputMethodService() {
-    private val TAG = "DroidrunKeyboardIME"
 
     companion object {
+        private const val TAG = "DroidrunKeyboardIME"
+        @Volatile
         private var instance: DroidrunKeyboardIME? = null
         
         fun getInstance(): DroidrunKeyboardIME? = instance

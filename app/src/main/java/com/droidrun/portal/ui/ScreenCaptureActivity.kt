@@ -6,9 +6,9 @@ import android.content.Intent
 import android.media.projection.MediaProjectionManager
 import android.os.Bundle
 import android.util.Log
-import com.droidrun.portal.service.AutoAcceptGate
-import com.droidrun.portal.service.ReverseConnectionService
-import com.droidrun.portal.service.ScreenCaptureService
+import com.droidrun.portal.autoaccept.AutoAcceptGate
+import com.droidrun.portal.server.ReverseConnectionService
+import com.droidrun.portal.streaming.ScreenCaptureService
 import com.droidrun.portal.streaming.WebRtcManager
 import org.json.JSONObject
 

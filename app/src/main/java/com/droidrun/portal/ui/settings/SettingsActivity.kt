@@ -13,9 +13,9 @@ import android.net.Uri
 import android.content.pm.PackageManager
 import android.os.Build
 import androidx.activity.result.contract.ActivityResultContracts
-import com.droidrun.portal.service.DroidrunNotificationListener
-import com.droidrun.portal.service.ReverseConnectionService
-
+import com.droidrun.portal.events.DroidrunNotificationListener
+import com.droidrun.portal.server.ReverseConnectionService
+import com.droidrun.portal.util.PermissionUtils
 import com.droidrun.portal.state.ConnectionState
 import com.droidrun.portal.state.ConnectionStateManager
 import com.droidrun.portal.state.AppVisibilityTracker
@@ -322,11 +322,8 @@ class SettingsActivity : AppCompatActivity() {
         binding.switchInstallUnknownApps.isChecked = packageManager.canRequestPackageInstalls()
     }
 
-    private fun isNotificationServiceEnabled(): Boolean {
-        val componentName = ComponentName(this, DroidrunNotificationListener::class.java)
-        val flat = Settings.Secure.getString(contentResolver, "enabled_notification_listeners")
-        return flat?.contains(componentName.flattenToString()) == true
-    }
+    private fun isNotificationServiceEnabled(): Boolean =
+        PermissionUtils.isNotificationServiceEnabled(this)
 
     companion object {
         private const val MIN_PORT = 1024

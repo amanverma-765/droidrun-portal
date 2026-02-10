@@ -51,7 +51,7 @@
         </service>
 
         <service
-            android:name=".service.DroidrunNotificationListener"
+            android:name=".events.DroidrunNotificationListener"
             android:label="@string/app_name"
             android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE"
             android:exported="true">
@@ -61,13 +61,13 @@
         </service>
 
         <service
-            android:name=".service.ReverseConnectionService"
+            android:name=".server.ReverseConnectionService"
             android:enabled="true"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
 
         <service
-            android:name=".service.ScreenCaptureService"
+            android:name=".streaming.ScreenCaptureService"
             android:enabled="true"
             android:exported="false"
             android:foregroundServiceType="mediaProjection" />
@@ -86,7 +86,7 @@
             android:exported="false" />
 
         <provider
-            android:name=".service.DroidrunContentProvider"
+            android:name=".server.DroidrunContentProvider"
             android:authorities="${applicationId}"
             android:enabled="true"
             android:exported="true"></provider>

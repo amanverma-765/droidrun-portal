@@ -7,7 +7,7 @@ import android.graphics.Path
 import android.view.KeyEvent
 import com.droidrun.portal.input.DroidrunKeyboardIME
 import com.droidrun.portal.service.DroidrunAccessibilityService
-import com.droidrun.portal.service.GestureController
+import com.droidrun.portal.input.GestureController
 import org.webrtc.DataChannel
 import java.nio.ByteBuffer
 import java.nio.ByteOrder

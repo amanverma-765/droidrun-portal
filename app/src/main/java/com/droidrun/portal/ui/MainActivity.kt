@@ -2,10 +2,10 @@ package com.droidrun.portal.ui
 
 import com.droidrun.portal.config.ConfigManager
 import com.droidrun.portal.service.DroidrunAccessibilityService
-import com.droidrun.portal.service.DroidrunNotificationListener
+import com.droidrun.portal.events.DroidrunNotificationListener
 import com.droidrun.portal.state.ConnectionState
 import com.droidrun.portal.state.ConnectionStateManager
-import com.droidrun.portal.service.ReverseConnectionService
+import com.droidrun.portal.server.ReverseConnectionService
 import com.droidrun.portal.input.DroidrunKeyboardIME
 import android.view.inputmethod.InputMethodManager
 
@@ -34,13 +34,14 @@ import android.content.ComponentName
 import com.droidrun.portal.databinding.ActivityMainBinding
 import com.droidrun.portal.ui.settings.SettingsActivity
 import com.droidrun.portal.state.AppVisibilityTracker
+import com.droidrun.portal.util.PermissionUtils
 import androidx.core.net.toUri
 import androidx.core.graphics.toColorInt
 
 import android.content.BroadcastReceiver
 import android.content.IntentFilter
 import com.droidrun.portal.R
-import com.droidrun.portal.api.ApiHandler
+import com.droidrun.portal.api.InstallManager
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.snackbar.Snackbar
 import com.google.android.material.textfield.TextInputEditText
@@ -61,10 +62,10 @@ class MainActivity : AppCompatActivity(), ConfigManager.ConfigChangeListener {
 
     private val installResultReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
-            if (intent?.action != ApiHandler.ACTION_INSTALL_RESULT) return
-            val success = intent.getBooleanExtra(ApiHandler.EXTRA_INSTALL_SUCCESS, false)
+            if (intent?.action != InstallManager.ACTION_INSTALL_RESULT) return
+            val success = intent.getBooleanExtra(InstallManager.EXTRA_INSTALL_SUCCESS, false)
             val message =
-                intent.getStringExtra(ApiHandler.EXTRA_INSTALL_MESSAGE)
+                intent.getStringExtra(InstallManager.EXTRA_INSTALL_MESSAGE)
                     ?: "App installed successfully"
             showInstallSnackbar(message, success)
         }
@@ -260,7 +261,7 @@ class MainActivity : AppCompatActivity(), ConfigManager.ConfigChangeListener {
 
     private fun registerInstallResultReceiver() {
         if (isInstallReceiverRegistered) return
-        val filter = IntentFilter(ApiHandler.ACTION_INSTALL_RESULT)
+        val filter = IntentFilter(InstallManager.ACTION_INSTALL_RESULT)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             registerReceiver(installResultReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
         } else {
@@ -385,16 +386,8 @@ class MainActivity : AppCompatActivity(), ConfigManager.ConfigChangeListener {
             Log.d(TAG, "showCustomConnectionDialog: Config saved, reverseConnectionEnabled=${configManager.reverseConnectionEnabled}")
 
             // Stop existing service and restart
-            Log.d(TAG, "showCustomConnectionDialog: Stopping existing service...")
-            val serviceIntent = Intent(this, ReverseConnectionService::class.java)
-            stopService(serviceIntent)
-
-            Log.d(TAG, "showCustomConnectionDialog: Scheduling service start in 150ms...")
-            Handler(Looper.getMainLooper()).postDelayed({
-                Log.d(TAG, "showCustomConnectionDialog: Starting foreground service now")
-                startForegroundService(serviceIntent)
-                Log.d(TAG, "showCustomConnectionDialog: startForegroundService() called")
-            }, 150)
+            Log.d(TAG, "showCustomConnectionDialog: Restarting service...")
+            ReverseConnectionService.restart(this)
 
             dialog.dismiss()
             Toast.makeText(this, "Connecting to custom server...", Toast.LENGTH_SHORT).show()
@@ -816,11 +809,8 @@ class MainActivity : AppCompatActivity(), ConfigManager.ConfigChangeListener {
     // Check if notification listener permission is enabled
     // Note: Used in settings sheet logic now, but keeping here or moving to shared utility would be better
     // Leaving for now as it was part of previous logic
-    private fun isNotificationServiceEnabled(): Boolean {
-        val componentName = ComponentName(this, DroidrunNotificationListener::class.java)
-        val flat = Settings.Secure.getString(contentResolver, "enabled_notification_listeners")
-        return flat?.contains(componentName.flattenToString()) == true
-    }
+    private fun isNotificationServiceEnabled(): Boolean =
+        PermissionUtils.isNotificationServiceEnabled(this)
 
     // Open accessibility settings to enable the service
     private fun updateAccessibilityStatusIndicator() {
@@ -1083,14 +1073,7 @@ class MainActivity : AppCompatActivity(), ConfigManager.ConfigChangeListener {
                     configManager.reverseConnectionEnabled = true
 
                     // Restart Service with delay to avoid race condition
-                    val serviceIntent = Intent(
-                        this,
-                        com.droidrun.portal.service.ReverseConnectionService::class.java
-                    )
-                    stopService(serviceIntent)
-                    Handler(Looper.getMainLooper()).postDelayed({
-                        startForegroundService(serviceIntent)
-                    }, 150)
+                    ReverseConnectionService.restart(this)
                 } else {
                     Toast.makeText(this, "Invalid connection data received", Toast.LENGTH_LONG)
                         .show()

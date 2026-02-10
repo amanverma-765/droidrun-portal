@@ -2,13 +2,11 @@ package com.droidrun.portal.model
 
 import android.graphics.Rect
 import android.view.accessibility.AccessibilityNodeInfo
-import kotlin.math.max
-import kotlin.math.min
 
 /**
  * Represents a UI element detected by the accessibility service
  */
-data class ElementNode(
+class ElementNode(
     val nodeInfo: AccessibilityNodeInfo,
     val rect: Rect,
     val text: String,
@@ -18,30 +16,16 @@ data class ElementNode(
     val id: String,
     var parent: ElementNode? = null,
     val children: MutableList<ElementNode> = mutableListOf(),
-    var clickableIndex: Int = -1,
-    var nestingLevel: Int = 0,
     var semanticParentId: String? = null,
     var overlayIndex: Int = -1 // Store the exact index shown in the overlay
 ) {
     companion object {
-        private const val FADE_DURATION_MS = 60000L // Time to fade from weight 1.0 to 0.0 (60 seconds)
-
         /**
          * Creates a unique ID for an element based on its properties
          */
         fun createId(rect: Rect, className: String, text: String): String {
             return "${rect.toShortString()}_${className}_${text.take(20)}"
         }
-    }
-
-    /**
-     * Calculates the current weight of this element based on its age
-     * Returns a value between 0.0 and 1.0
-     */
-    fun calculateWeight(): Float {
-        val now = System.currentTimeMillis()
-        val age = now - creationTime
-        return max(0f, min(1f, 1f - (age.toFloat() / FADE_DURATION_MS.toFloat())))
     }
 
     /**
@@ -61,24 +45,6 @@ data class ElementNode(
 
     fun isText(): Boolean {
         return text.isNotEmpty() && !nodeInfo.isClickable
-    }
-
-    // Calculate nesting level (depth in the hierarchy)
-    fun calculateNestingLevel(): Int {
-        if (nestingLevel > 0) {
-            return nestingLevel
-        }
-
-        var current = this
-        var level = 0
-
-        while (current.parent != null) {
-            level++
-            current = current.parent!!
-        }
-
-        nestingLevel = level
-        return level
     }
 
     // Get the root ancestor

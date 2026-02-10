@@ -14,9 +14,8 @@ import android.view.WindowManager
 import android.widget.FrameLayout
 import android.content.Intent
 import android.view.View
-import java.util.concurrent.atomic.AtomicBoolean
 import android.os.Build
-import android.view.WindowInsets
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.CopyOnWriteArrayList
 
 class OverlayManager(private val context: Context) {
@@ -25,8 +24,8 @@ class OverlayManager(private val context: Context) {
     private val handler = Handler(Looper.getMainLooper())
     private val elementRects = CopyOnWriteArrayList<ElementInfo>()
     private var isOverlayVisible = false
+    @Volatile
     private var isDrawingEnabled = true // Flag to temporarily disable drawing
-    private var positionCorrectionOffset = 0 // Default correction offset
     private var elementIndexCounter = 0 // Counter to assign indexes to elements
     private val isOverlayReady = AtomicBoolean(false)
     private var onReadyCallback: (() -> Unit)? = null
@@ -36,12 +35,6 @@ class OverlayManager(private val context: Context) {
     companion object {
         private const val TAG = "TOPVIEW_OVERLAY"
         private const val OVERLAP_THRESHOLD = 0.5f // Lower overlap threshold for matching
-        private const val FALLBACK_OFFSET = 0 // Safe default if detection fails
-
-        // Reasonable bounds for status bar height (in pixels)
-        private const val MIN_REASONABLE_OFFSET = -200  // Negative because we shift up
-        private const val MAX_REASONABLE_OFFSET = -10   // Minimum status bar size
-
         // Define a color scheme with 8 visually distinct colors
         private val COLOR_SCHEME = arrayOf(
             Color.rgb(0, 122, 255),    // Blue
@@ -104,39 +97,6 @@ class OverlayManager(private val context: Context) {
         // the overlay should always be full screen (0,0) to (width, height).
         // So, offset is not needed
         return 0
-    }
-
-    private fun getStatusBarHeightFromInsets(): Int {
-        return try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                val metrics = windowManager.currentWindowMetrics
-                val insets = metrics.windowInsets.getInsetsIgnoringVisibility(
-                    WindowInsets.Type.systemBars()
-                )
-                -insets.top  // Negative to shift upward
-            } else {
-                getStatusBarHeightFromResources()  // Fallback
-            }
-        } catch (e: Exception) {
-            Log.e(TAG, "Error getting insets-based offset: ${e.message}", e)
-            getStatusBarHeightFromResources()  // Fallback to resource method
-        }
-    }
-
-    private fun getStatusBarHeightFromResources(): Int {
-        return try {
-            val resourceId = context.resources.getIdentifier("status_bar_height", "dimen", "android")
-            if (resourceId > 0) {
-                val height = context.resources.getDimensionPixelSize(resourceId)
-                -height  // Negative to shift upward
-            } else {
-                Log.w(TAG, "Status bar height resource not found")
-                FALLBACK_OFFSET
-            }
-        } catch (e: Exception) {
-            Log.e(TAG, "Error getting resource-based offset: ${e.message}", e)
-            FALLBACK_OFFSET
-        }
     }
 
     fun setOnReadyCallback(callback: () -> Unit) {

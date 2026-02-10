@@ -18,6 +18,7 @@ object EventHub {
         this.configManager = config
     }
 
+    @Synchronized
     fun subscribe(callback: (PortalEvent) -> Unit) {
         serverListener = callback
     }
